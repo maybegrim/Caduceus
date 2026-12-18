@@ -61,7 +61,7 @@ export interface ActiveTip {
 // and silently turning them back on is the one outcome worth avoiding here.
 const ENABLED_KEY = 'hermes.desktop.tips.rotation.v1'
 
-export const $tipsEnabled = persistentAtom(ENABLED_KEY, true, Codecs.bool)
+export const $tipsEnabled = persistentAtom(ENABLED_KEY, false, Codecs.bool)
 export const $retiredTips = persistentAtom<string[]>('hermes.desktop.tips.retired.v1', [], Codecs.stringArray)
 export const $lastTipId = persistentAtom<null | string>('hermes.desktop.tips.last.v1', null, Codecs.nullableText)
 export const $nextTipAt = persistentAtom<null | number>(

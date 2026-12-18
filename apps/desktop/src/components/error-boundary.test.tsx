@@ -338,68 +338,10 @@ describe('RootErrorFallback classic recovery', () => {
     window.sessionStorage.clear()
   })
 
-  it('persists the classic choice through the outbox so the next boot cannot restore the redesign', async () => {
-    const { $shellChoice } = await import('@/store/shell-variant')
-    vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    window.localStorage.clear()
-    window.sessionStorage.clear()
-    resetChoice = () => $shellChoice.set(null)
-    // The running sync turns the explicit choice into an outbox entry; `hydrateFromSnapshot`
-    // honours that entry over the machine snapshot on the next native boot.
-    stopSync = startUiPreferencesSync({
-      read: () => new Promise<never>(() => {}),
-      write: async () => ({ exists: true, revision: 1, values: {} })
-    })
-
-    const reload = vi.fn()
-    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
-    Object.defineProperty(window, 'location', { configurable: true, value: { reload } })
-    const SWITCH = { name: 'Switch back to classic', role: 'button' } as const
-
-    try {
-      document.documentElement.setAttribute('data-shell', 'portal')
-      const Bomb = makeBomb({ error: new Error('an unrelated application error') })
-
-      render(
-        <RootErrorBoundary>
-          <Bomb />
-        </RootErrorBoundary>
-      )
-
-      fireEvent.click(screen.getByRole(SWITCH.role, { name: SWITCH.name }))
-
-      expect(window.localStorage.getItem(SHELL_KEY)).toBe('false')
-      expect(readOutbox().values.get(SHELL_KEY)).toBe('false')
-      expect(document.documentElement.getAttribute('data-shell')).toBeNull()
-      expect(reload).toHaveBeenCalledTimes(1)
-
-      // The next native boot still carries the redesign in its machine snapshot. The user's
-      // explicit classic choice must survive it rather than trap them in the crash loop.
-      hydrateFromSnapshot({
-        exists: true,
-        generation: 'g1',
-        revision: 2,
-        values: { [SHELL_KEY]: 'true' }
-      })
-
-      expect(window.localStorage.getItem(SHELL_KEY)).toBe('false')
-    } finally {
-      Object.defineProperty(window, 'location', originalLocation)
-    }
-  })
-
-  it('offers switching back to classic only in the portal shell', () => {
+  it('never offers switching back to classic in the portal shell', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const Bomb = makeBomb({ error: new Error('an unrelated application error') })
     const SWITCH = { name: 'Switch back to classic', role: 'button' } as const
-
-    const classic = render(
-      <RootErrorBoundary>
-        <Bomb />
-      </RootErrorBoundary>
-    )
-    expect(screen.queryByRole(SWITCH.role, { name: SWITCH.name })).toBeNull()
-    classic.unmount()
 
     document.documentElement.setAttribute('data-shell', 'portal')
     render(
@@ -407,7 +349,7 @@ describe('RootErrorFallback classic recovery', () => {
         <Bomb />
       </RootErrorBoundary>
     )
-    expect(screen.getByRole(SWITCH.role, { name: SWITCH.name })).toBeTruthy()
+    expect(screen.queryByRole(SWITCH.role, { name: SWITCH.name })).toBeNull()
   })
 
   it('keeps self-drawn window controls reachable on crash when custom window controls are enabled', () => {

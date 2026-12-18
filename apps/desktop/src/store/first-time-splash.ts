@@ -74,11 +74,7 @@ export function considerFirstTimeSplash(verdict: ExistingUserVerdict): void {
     return
   }
 
-  if (verdict === 'fresh' || $newcomer.get()) {
-    open('shown')
-  } else {
-    markGuidance('firstTimeSplash', 'not_applicable')
-  }
+  markGuidance('firstTimeSplash', 'not_applicable')
 }
 
 export function reopenFirstTimeSplash(): void {

@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { $caduceusAppUpdate } from '@/store/caduceus-app-updates'
 import { $globalNavEffectiveWidth, globalNavProgress } from '@/store/global-nav'
 
 import { SETTINGS_ROUTE } from '../routes'
@@ -27,6 +28,12 @@ export function PortalSettingsMenu({ active }: PortalSettingsMenuProps) {
   const width = useStore($globalNavEffectiveWidth)
   const compact = useStore($widthClass) === 'compact'
   const collapsed = globalNavProgress(width) === 0 || compact
+  const appUpdate = useStore($caduceusAppUpdate)
+  const updateAvailable = appUpdate.state === 'available'
+  const tipLabel =
+    updateAvailable && appUpdate.latestVersion
+      ? `${t.commandCenter.settings} · Caduceus v${appUpdate.latestVersion} available`
+      : t.commandCenter.settings
 
   const params = new URLSearchParams(search)
   const onSettingsHome = pathname === SETTINGS_ROUTE && !params.get('tab') && !params.get('agentProfile')
@@ -34,7 +41,7 @@ export function PortalSettingsMenu({ active }: PortalSettingsMenuProps) {
   const trigger = (
     <button
       aria-current={active ? 'page' : undefined}
-      aria-label={t.commandCenter.settings}
+      aria-label={tipLabel}
       className="portal-nav-row"
       data-slot="global-nav-settings"
       onClick={() => {
@@ -46,13 +53,14 @@ export function PortalSettingsMenu({ active }: PortalSettingsMenuProps) {
     >
       <span aria-hidden className="portal-nav-row-icon">
         <Codicon name="settings-gear" />
+        {updateAvailable && <span aria-hidden className="hb-slim-rail-dot" data-slot="rail-alert" />}
       </span>
       <span className="portal-nav-row-label">{t.commandCenter.settings}</span>
     </button>
   )
 
   return (
-    <Tip disabled={!collapsed} label={t.commandCenter.settings} placement="left-rail">
+    <Tip disabled={!collapsed && !updateAvailable} label={tipLabel} placement="left-rail">
       {trigger}
     </Tip>
   )

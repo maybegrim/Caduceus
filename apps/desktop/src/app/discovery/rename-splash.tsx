@@ -9,7 +9,6 @@ import { OLD_NAME_ALIASES, type RenamedDestination } from '@/lib/old-name-aliase
 import { $cronJobs } from '@/store/cron'
 import { dismissRenameSplash, noteRenameSplashRow, type RenameSplashRow } from '@/store/rename-splash'
 import { $sessionProfilesTruncated, $sessions } from '@/store/session'
-import { PORTAL_SHELL_RELEASE_ENABLED, setPortalPreferred } from '@/store/shell-variant'
 
 import { requestComposerFocus } from '../chat/composer/focus'
 import { useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
@@ -131,18 +130,6 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
             <Button className="discovery-welcome-action" onClick={() => leave('button', reopened)}>
               {copy.renameSplash.done}
             </Button>
-            {PORTAL_SHELL_RELEASE_ENABLED && (
-              <Button
-                className="discovery-welcome-action"
-                onClick={() => {
-                  dismissRenameSplash('button')
-                  setPortalPreferred(false)
-                }}
-                variant="ghost"
-              >
-                {t.simplifiedAgents.switchBackToClassic}
-              </Button>
-            )}
           </div>
         </div>
       </section>
@@ -192,18 +179,6 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
           >
             {themeCopy.style.action}
           </Button>
-          {PORTAL_SHELL_RELEASE_ENABLED && (
-            <Button
-              className="discovery-welcome-action"
-              onClick={() => {
-                dismissRenameSplash('button')
-                setPortalPreferred(false)
-              }}
-              variant="ghost"
-            >
-              {t.simplifiedAgents.switchBackToClassic}
-            </Button>
-          )}
         </>
       }
       eyebrow={copy.renameSplash.eyebrow}

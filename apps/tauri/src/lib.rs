@@ -1,10 +1,13 @@
 pub mod gateway;
 pub mod proxy;
+pub mod updater;
 
 use crate::gateway::GatewayClient;
-use crate::proxy::{start_proxy, ProxyConfig};
+use crate::proxy::{start_proxy_stable, ProxyConfig};
+use crate::updater::CaduceusUpdater;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
@@ -78,6 +81,8 @@ pub fn run() {
     let session_token = uuid::Uuid::new_v4().to_string();
     let app_slot: Arc<OnceLock<tauri::AppHandle>> = Arc::new(OnceLock::new());
     let app_slot_setup = app_slot.clone();
+    let updater = Arc::new(CaduceusUpdater::new());
+    let updater_setup = updater.clone();
 
     let proxy_port = tauri::async_runtime::block_on(async {
         let _ = gateway.ensure().await;
@@ -87,8 +92,9 @@ pub fn run() {
             static_dir,
             session_token,
             app_handle: Some(app_slot),
+            updater: Some(updater),
         };
-        let (port, _handle) = start_proxy(config)
+        let (port, _handle) = start_proxy_stable(config)
             .await
             .expect("failed to start Caduceus loopback proxy");
         port
@@ -101,8 +107,15 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let _ = app_slot_setup.set(app.handle().clone());
+            let bg_app = app.handle().clone();
+            let bg_updater = updater_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let _ = bg_updater.check(&bg_app).await;
+            });
             let allowed_origin = app_origin.clone();
             let app_handle_nav = app.handle().clone();
 

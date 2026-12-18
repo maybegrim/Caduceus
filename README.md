@@ -141,6 +141,6 @@ pnpm run build:tauri
 
 - **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** by Nous Research (MIT License) — upstream desktop web frontend foundation, gateway protocol, and bundled classic artwork assets.
 - **[Winkfold](https://github.com/AdityaKodez/winkfold)** by AdityaKodez (MIT License) — animated SVG avatar packs and palettes.
-- Visual inspiration from OpenMausBot and OpenBot.
+- Portions of the bots-first UI design were inspired by **[OpenMausBot](https://github.com/milind-soni/OpenMausBot)** (visual inspiration only; no code was copied directly).
 
 Licensed under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party attribution.

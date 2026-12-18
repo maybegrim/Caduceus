@@ -7,7 +7,7 @@ import { recordFeatureToggle } from './desktop-metrics'
 const KEY = 'hermes.desktop.intro-splash.v1'
 
 /** Whether the wordmark + tagline splash renders on an empty chat. */
-export const $introSplash = atom(storedBoolean(KEY, true))
+export const $introSplash = atom(storedBoolean(KEY, false))
 
 $introSplash.subscribe(on => persistBoolean(KEY, on))
 

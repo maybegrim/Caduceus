@@ -1,4 +1,5 @@
 use crate::gateway::GatewayClient;
+use crate::updater::{CaduceusUpdateState, CaduceusUpdater};
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Query, Request, State};
@@ -23,6 +24,8 @@ const MAX_BATCH_BODY_BYTES: usize = 8 * 1024;
 const MAX_BATCH_TICKETS: usize = 64;
 const MAX_API_BODY_BYTES: usize = 64 * 1024 * 1024;
 const TICKET_TTL_SECONDS: u32 = 30;
+pub const DEFAULT_PROXY_PORT: u16 = 19420;
+const FALLBACK_PROXY_PORT_END: u16 = 19429;
 
 #[derive(Clone)]
 pub struct ProxyConfig {
@@ -31,6 +34,7 @@ pub struct ProxyConfig {
     pub static_dir: Option<PathBuf>,
     pub session_token: String,
     pub app_handle: Option<Arc<OnceLock<tauri::AppHandle>>>,
+    pub updater: Option<Arc<CaduceusUpdater>>,
 }
 
 #[derive(Clone)]
@@ -39,10 +43,31 @@ struct ProxyState {
     http_client: reqwest::Client,
 }
 
-pub async fn start_proxy(config: ProxyConfig) -> Result<(u16, JoinHandle<()>), String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
+async fn bind_loopback_listener(preferred_ports: &[u16]) -> Result<TcpListener, String> {
+    for &port in preferred_ports {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return Ok(listener);
+        }
+    }
+    TcpListener::bind("127.0.0.1:0")
         .await
-        .map_err(|e| format!("failed to bind loopback proxy: {}", e))?;
+        .map_err(|e| format!("failed to bind loopback proxy: {}", e))
+}
+
+pub async fn start_proxy(config: ProxyConfig) -> Result<(u16, JoinHandle<()>), String> {
+    start_proxy_with_ports(config, &[]).await
+}
+
+pub async fn start_proxy_stable(config: ProxyConfig) -> Result<(u16, JoinHandle<()>), String> {
+    let ports: Vec<u16> = (DEFAULT_PROXY_PORT..=FALLBACK_PROXY_PORT_END).collect();
+    start_proxy_with_ports(config, &ports).await
+}
+
+async fn start_proxy_with_ports(
+    config: ProxyConfig,
+    preferred_ports: &[u16],
+) -> Result<(u16, JoinHandle<()>), String> {
+    let listener = bind_loopback_listener(preferred_ports).await?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("failed to read proxy addr: {}", e))?
@@ -67,6 +92,12 @@ pub async fn start_proxy(config: ProxyConfig) -> Result<(u16, JoinHandle<()>), S
         )
         .route("/__hermesbot/window/close", post(handle_window_close))
         .route("/__hermesbot/window/state", get(handle_window_state))
+        .route("/__hermesbot/app/update/status", get(handle_app_update_status))
+        .route("/__hermesbot/app/update/check", post(handle_app_update_check))
+        .route(
+            "/__hermesbot/app/update/install",
+            post(handle_app_update_install),
+        )
         .route("/api/webapp/socket-ticket", post(handle_socket_ticket))
         .route("/api", any(handle_api))
         .route("/api/{*rest}", any(handle_api))
@@ -130,6 +161,50 @@ async fn handle_window_state(State(state): State<Arc<ProxyState>>) -> Response {
         .and_then(|win| win.is_maximized().ok())
         .unwrap_or(false);
     json_ok(serde_json::json!({ "maximized": maximized }))
+}
+
+async fn handle_app_update_status(State(state): State<Arc<ProxyState>>) -> Response {
+    let snap = state
+        .config
+        .updater
+        .as_ref()
+        .map(|u| u.snapshot())
+        .unwrap_or_else(CaduceusUpdateState::initial);
+    json_ok(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+async fn handle_app_update_check(State(state): State<Arc<ProxyState>>) -> Response {
+    let Some(updater) = state.config.updater.as_ref() else {
+        return json_ok(
+            serde_json::to_value(CaduceusUpdateState::initial())
+                .unwrap_or_else(|_| serde_json::json!({})),
+        );
+    };
+    let Some(app) = state.config.app_handle.as_ref().and_then(|slot| slot.get()) else {
+        let mut snap = updater.snapshot();
+        snap.state = "error".to_string();
+        snap.error = Some("Desktop app handle unavailable".to_string());
+        return json_ok(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({})));
+    };
+    let snap = updater.check(app).await;
+    json_ok(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+async fn handle_app_update_install(State(state): State<Arc<ProxyState>>) -> Response {
+    let Some(updater) = state.config.updater.as_ref() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Updater unavailable");
+    };
+    let Some(app) = state
+        .config
+        .app_handle
+        .as_ref()
+        .and_then(|slot| slot.get())
+        .cloned()
+    else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Desktop app handle unavailable");
+    };
+    let snap = updater.install(app).await;
+    json_ok(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({})))
 }
 
 pub fn inject_bootstrap_html(html: &str, session_token: &str) -> String {
@@ -1455,5 +1530,25 @@ mod tests {
             &Method::GET
         ));
         assert!(!is_all_profiles_cron_jobs("/api/cron/jobs", None, &Method::POST));
+    }
+
+    #[tokio::test]
+    async fn test_bind_loopback_listener_prefers_first_port_and_falls_back() {
+        let occupied = TcpListener::bind("127.0.0.1:0").await.expect("bind occupied");
+        let p1 = occupied.local_addr().unwrap().port();
+        let probe = TcpListener::bind("127.0.0.1:0").await.expect("bind probe");
+        let p2 = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let chosen = bind_loopback_listener(&[p1, p2])
+            .await
+            .expect("fallback bind");
+        assert_eq!(chosen.local_addr().unwrap().port(), p2);
+        drop(chosen);
+
+        let direct = bind_loopback_listener(&[p2])
+            .await
+            .expect("preferred bind");
+        assert_eq!(direct.local_addr().unwrap().port(), p2);
     }
 }

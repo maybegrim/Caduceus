@@ -18,7 +18,7 @@ import { recordFeatureToggle } from './desktop-metrics'
 
 const KEY = 'hermes.desktop.tours.v1'
 
-export const $toursEnabled = persistentAtom(KEY, true, Codecs.bool)
+export const $toursEnabled = persistentAtom(KEY, false, Codecs.bool)
 
 // Off has to reach the agent, not just the renderer: the `tour` tool leaves the
 // model's schema entirely rather than staying on offer and failing.

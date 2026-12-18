@@ -47,13 +47,7 @@ export function considerRenameSplash(verdict: ExistingUserVerdict): void {
     return
   }
 
-  if (verdict === 'fresh') {
-    markGuidance('renameSplash', 'not_applicable')
-
-    return
-  }
-
-  open('shown')
+  markGuidance('renameSplash', 'not_applicable')
 }
 
 export function reopenRenameSplash(): void {
