@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { WINKFOLD_AVATAR_SWATCHES } from '@/lib/winkfold-spec'
+import { getPackCatalog, WINKFOLD_AVATAR_SWATCHES } from '@/lib/winkfold-spec'
 
+import { WinkfoldAvatar } from './winkfold-avatar'
 import { WinkfoldAvatarPicker } from './winkfold-avatar-picker'
 
 afterEach(() => {
@@ -67,5 +68,36 @@ describe('WinkfoldAvatarPicker', () => {
     fireEvent.change(hexInput, { target: { value: '#fe4321' } })
     expect(onColor).toHaveBeenCalledWith('#FE4321')
     expect(onShape).toHaveBeenCalledWith('winkfold:doodles:starry-grin:squircle')
+  })
+
+  it('colors transparent packs without injecting a solid backdrop flood', () => {
+    const pixelSlug = getPackCatalog('pixels')[0]!.slug
+    const pixels = render(
+      <WinkfoldAvatar color="#A855F7" profile="scout" shape={`winkfold:pixels:${pixelSlug}:circle`} />
+    )
+    const pixelsHtml = pixels.container.innerHTML
+
+    expect(pixelsHtml).toContain('#A855F7')
+    expect(pixelsHtml).not.toContain('<circle cx="80" cy="80" r="80" fill="#A855F7"')
+    expect(pixels.container.querySelector('svg > circle, svg > rect')).toBeNull()
+    expect(pixels.container.querySelector('.hb-wf-avatar-frame')?.className).toContain('overflow-visible')
+    pixels.unmount()
+
+    const stampSlug = getPackCatalog('stamps')[0]!.slug
+    const stamps = render(
+      <WinkfoldAvatar color="#A855F7" profile="scout" shape={`winkfold:stamps:${stampSlug}:squircle`} />
+    )
+    const stampsHtml = stamps.container.innerHTML
+
+    expect(stampsHtml).toContain('#A855F7')
+    expect(stamps.container.querySelector('svg > rect, svg > circle')).toBeNull()
+    expect(stamps.container.querySelector('.hb-wf-avatar-frame')?.className).toContain('overflow-visible')
+    stamps.unmount()
+
+    const doodles = render(<WinkfoldAvatar color="#A855F7" profile="scout" shape="winkfold:doodles:starry-grin:squircle" />)
+
+    expect(doodles.container.innerHTML).toContain('#A855F7')
+    expect(doodles.container.querySelector('.hb-wf-avatar-frame')?.className).toContain('overflow-hidden')
+    doodles.unmount()
   })
 })

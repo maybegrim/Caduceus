@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import {
   resolveWinkfoldSpec,
   toWinkfoldAvatarShape,
+  type WinkfoldPack,
   type WinkfoldPaletteName,
   type WinkfoldUiShape
 } from '@/lib/winkfold-spec'
@@ -206,6 +207,10 @@ function shapeRadius(shape: WinkfoldUiShape): string {
   return '26%'
 }
 
+function isTransparentSilhouettePack(pack: WinkfoldPack): boolean {
+  return pack === 'pixels' || pack === 'stamps' || pack === 'bloom'
+}
+
 export const WinkfoldAvatar = memo(function WinkfoldAvatar({
   className,
   color,
@@ -355,12 +360,16 @@ export const WinkfoldAvatar = memo(function WinkfoldAvatar({
         />
       ) : (
         <span
-          className="hb-wf-avatar-frame inline-flex size-full items-center justify-center overflow-hidden"
-          style={{ borderRadius: shapeRadius(resolved.shape) }}
+          className={cn(
+            'hb-wf-avatar-frame inline-flex size-full items-center justify-center',
+            isTransparentSilhouettePack(resolved.pack) ? 'overflow-visible' : 'overflow-hidden'
+          )}
+          style={
+            isTransparentSilhouettePack(resolved.pack) ? undefined : { borderRadius: shapeRadius(resolved.shape) }
+          }
         >
           <Avatar
             avatar={resolved.avatarId}
-            background={hexOverride ?? undefined}
             colors={colorsProp}
             data-bot-face={omitFaceAttribute ? undefined : faceName}
             embedStyles={false}

@@ -290,15 +290,23 @@ export function WinkfoldAvatarPicker({
                 type="button"
               >
                 <span
-                  className="inline-flex size-9 items-center justify-center overflow-hidden"
-                  style={{
-                    borderRadius:
-                      resolved.shape === 'circle' ? '50%' : resolved.shape === 'square' ? '4px' : '26%'
-                  }}
+                  className={cn(
+                    'inline-flex size-9 items-center justify-center',
+                    item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom'
+                      ? 'overflow-visible'
+                      : 'overflow-hidden'
+                  )}
+                  style={
+                    item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom'
+                      ? undefined
+                      : {
+                          borderRadius:
+                            resolved.shape === 'circle' ? '50%' : resolved.shape === 'square' ? '4px' : '26%'
+                        }
+                  }
                 >
                   <Avatar
                     avatar={item.id}
-                    background={explicitHex ?? undefined}
                     colors={explicitHex ? [explicitHex] : (resolved.palette ?? [resolved.accentColor])}
                     embedStyles={false}
                     interactive={false}
