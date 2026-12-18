@@ -77,6 +77,7 @@ import { $profileDotStateByScope, profileDotScopeKey } from '@/store/profile-dot
 import { $unreadFinishedSessionIds } from '@/store/session'
 import { $unreadFinishedMarkers } from '@/store/session-unread'
 
+import { HermesBotDeleteDialog } from './hermesbot-delete-dialog'
 import { HermesBotNewFolderDialog } from './hermesbot-new-folder-dialog'
 import { HermesBotPinnedShelf, isBotPinnedInSidebar } from './hermesbot-pinned-bots'
 import { $hermesBotNewGroupOpen, $hermesBotSidebarTab } from './hermesbot-sidebar-state'
@@ -1039,6 +1040,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       <ProjectDialog />
       <PortalCreateProjectDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}
+      <HermesBotDeleteDialog />
       {botModeLoaded && <HermesBotNewFolderDialog />}
       {botModeLoaded && newGroupOpen && (
         <CreateGroupChatDialog

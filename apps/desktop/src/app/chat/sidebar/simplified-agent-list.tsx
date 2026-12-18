@@ -5,29 +5,52 @@ import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { Button } from '@/components/ui/button'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { ChevronDown, Plus } from '@/lib/icons'
+import { ChevronDown, Download, Pin, Plus, Trash2 } from '@/lib/icons'
+import { $botMeta, $lastRoster, saveBotMeta } from '@/plugins/hermes-bots/data'
+import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
+import { botRosterMeta } from '@/plugins/hermes-bots/routing'
+import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { $hiddenSidebarAgents, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { recordIaAction } from '@/store/ia-metrics'
 import { machineReachable, machineRowFactsNow } from '@/store/machine-status'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
-import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, ensureGatewayProfile } from '@/store/profile'
+import { runExportProfileFlow } from '@/store/profile-share'
 import { $gatewayState } from '@/store/session'
 import { setSettingsScope } from '@/store/settings-scope'
 
 import type { NewSessionSplitHandler } from '../new-session-drag'
 
 import { useAgentSections } from './agent-sections'
-import { SimplifiedBotChatRow } from './simplified-bot-chat-row'
+import { SimplifiedBotChatRow, useBotModeLoaded } from './simplified-bot-chat-row'
 import { startSimplifiedAgentSession } from './simplified-new-session-model'
-import { $hermesBotNewAgentRequested } from './portal/hermesbot-sidebar-state'
+import { requestDeleteBot, requestDeleteBotThreads } from './portal/hermesbot-delete-dialog'
+import { isBotPinnedInSidebar } from './portal/hermesbot-pinned-bots'
+import {
+  $hermesBotDraggingKey,
+  $hermesBotNewAgentRequested,
+  hasDraggedBotKey,
+  readDraggedBotKey,
+  removePinnedBotOrder,
+  resolveDraggedBot,
+  upsertPinnedBotOrder,
+  writeDraggedBotKey
+} from './portal/hermesbot-sidebar-state'
 import { type NewAgentOffer, useNewAgentOffers } from './portal/new-agent-offers'
 import { agentMatches, PortalAgentGroups } from './portal/portal-agent-groups'
 import { PortalSectionHeader } from './portal/portal-section-header'
@@ -285,58 +308,161 @@ function HermesBotUnpinnedList({
   scrollRef: RefObject<HTMLDivElement | null>
 }) {
   const sectionsOf = useAgentSections()
+  const roster = useStore($lastRoster)
+  const profiles = useStore($profiles)
+  const botMetaMap = useStore($botMeta)
+  const botMode = useBotModeLoaded()
+  const draggingKey = useStore($hermesBotDraggingKey)
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({})
+  const [dropUnpinActive, setDropUnpinActive] = useState(false)
   const hiddenSet = new Set(hidden)
   const visibleAgents = agents.agents.filter(
     agent => !hiddenSet.has(agentKey(agent)) && (!query || agentMatches(agents, agent, query))
   )
+  const visibleKeySet = new Set(visibleAgents.map(agent => agentKey(agent)))
+
+  const isDraggedBotPinned = (key: string | null): boolean => {
+    if (!key || visibleKeySet.has(key)) {
+      return false
+    }
+
+    const resolved = resolveDraggedBot(key, roster, profiles, botMetaMap)
+
+    if (!resolved) {
+      return false
+    }
+
+    const meta = botRosterMeta(resolved.bot, botMetaMap)
+
+    return isBotPinnedInSidebar({ profile: resolved.bot.name }, resolved.bot, meta)
+  }
 
   const renderBotBlock = (agent: SimplifiedAgent) => {
     const aKey = agentKey(agent)
     const sessions = agents.sessionsByAgent.get(aKey) ?? []
     const isOpen = query ? true : (expanded[aKey] ?? true)
     const hasThreads = sessions.length > 0
+    const bot = hydrateRosterBot(
+      {
+        name: agent.profile,
+        connectionId: agent.connectionId ?? undefined,
+        connectionKind: agent.connectionKind,
+        connectionLabel: agent.gateway,
+        targetProfile: agent.targetProfile || agent.profile,
+        sourceScoped: Boolean(agent.connectionId)
+      },
+      roster
+    )
+    const isDefault = agent.profile === 'default' || Boolean((bot as { is_default?: boolean }).is_default)
+    const isDragging = draggingKey === aKey
 
     return (
       <div className="hb-bot-block" data-slot="agent-group" key={agentRowKey(agent)}>
-        <div className="hb-bot-heading" data-slot="agent-heading">
-          <SimplifiedBotChatRow agent={agent} />
-          <Tip label={`New thread with ${agent.label}`}>
-            <Button
-              aria-label={`New thread with ${agent.label}`}
-              className="portal-agent-new"
-              onClick={event => {
-                event.stopPropagation()
-                startSimplifiedAgentSession(agent)
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div
+              className="hb-bot-heading"
+              data-dragging={isDragging ? 'true' : undefined}
+              data-slot="agent-heading"
+              draggable
+              onDragEnd={() => {
+                $hermesBotDraggingKey.set(null)
+                setDropUnpinActive(false)
               }}
-              onPointerDown={event => event.stopPropagation()}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-            >
-              <Plus aria-hidden />
-            </Button>
-          </Tip>
-          {hasThreads && (
-            <Button
-              aria-expanded={isOpen}
-              aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${agent.label}`}
-              className="hb-bot-chevron"
-              data-open={isOpen ? 'true' : 'false'}
-              disabled={Boolean(query)}
-              onClick={event => {
-                event.stopPropagation()
-                onToggle(aKey, isOpen)
+              onDragStart={event => {
+                writeDraggedBotKey(event.dataTransfer, aKey)
+                $hermesBotDraggingKey.set(aKey)
               }}
-              onPointerDown={event => event.stopPropagation()}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
             >
-              <ChevronDown aria-hidden className="hb-bot-chevron-icon" />
-            </Button>
-          )}
-        </div>
+              <SimplifiedBotChatRow agent={agent} />
+              <Tip label={`New thread with ${agent.label}`}>
+                <Button
+                  aria-label={`New thread with ${agent.label}`}
+                  className="portal-agent-new"
+                  onClick={event => {
+                    event.stopPropagation()
+                    startSimplifiedAgentSession(agent)
+                  }}
+                  onPointerDown={event => event.stopPropagation()}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Plus aria-hidden />
+                </Button>
+              </Tip>
+              {hasThreads && (
+                <Button
+                  aria-expanded={isOpen}
+                  aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${agent.label}`}
+                  className="hb-bot-chevron"
+                  data-open={isOpen ? 'true' : 'false'}
+                  disabled={Boolean(query)}
+                  onClick={event => {
+                    event.stopPropagation()
+                    onToggle(aKey, isOpen)
+                  }}
+                  onPointerDown={event => event.stopPropagation()}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <ChevronDown aria-hidden className="hb-bot-chevron-icon" />
+                </Button>
+              )}
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem
+              onSelect={() => {
+                if (botMode) {
+                  void openRosterBot(bot, { label: agent.label })
+                } else {
+                  startSimplifiedAgentSession(agent)
+                }
+              }}
+            >
+              Open {agent.label}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => startSimplifiedAgentSession(agent)}>
+              <Plus aria-hidden className="size-3.5" />
+              New Thread
+            </ContextMenuItem>
+            <ContextMenuItem
+              onSelect={() => {
+                upsertPinnedBotOrder(aKey)
+                void saveBotMeta(bot, { pinned: true })
+              }}
+            >
+              <Pin aria-hidden className="size-3.5" />
+              Pin to Top
+            </ContextMenuItem>
+            <ContextMenuItem
+              onSelect={() => {
+                void runExportProfileFlow(agent.profile, { connectionId: agent.connectionId })
+              }}
+            >
+              <Download aria-hidden className="size-3.5" />
+              Export Bot
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              disabled={sessions.length === 0}
+              onSelect={() => requestDeleteBotThreads({ agent, bot, sessions })}
+            >
+              <Trash2 aria-hidden className="size-3.5" />
+              {`Delete All Threads (${sessions.length})…`}
+            </ContextMenuItem>
+            <ContextMenuItem
+              className="text-destructive focus:text-destructive"
+              disabled={isDefault}
+              onSelect={() => requestDeleteBot({ agent, bot, sessions })}
+            >
+              <Trash2 aria-hidden className="size-3.5" />
+              Delete Bot &amp; Threads…
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
         {hasThreads && (
           <div
             className="hb-threads-collapse"
@@ -353,7 +479,53 @@ function HermesBotUnpinnedList({
   const blocks = sectionsOf ? sectionsOf(visibleAgents) : null
 
   return (
-    <div className="portal-section-scroll hb-unpinned-scroll" ref={scrollRef}>
+    <div
+      className="portal-section-scroll hb-unpinned-scroll hb-unpinned-bots"
+      data-drop-unpin={dropUnpinActive ? 'true' : undefined}
+      data-slot="hb-unpinned-bots"
+      onDragLeave={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDropUnpinActive(false)
+        }
+      }}
+      onDragOver={event => {
+        if (!hasDraggedBotKey(event.dataTransfer)) {
+          return
+        }
+
+        const key = readDraggedBotKey(event.dataTransfer)
+
+        if (!isDraggedBotPinned(key)) {
+          return
+        }
+
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        setDropUnpinActive(true)
+      }}
+      onDrop={event => {
+        const key = readDraggedBotKey(event.dataTransfer)
+        setDropUnpinActive(false)
+        $hermesBotDraggingKey.set(null)
+
+        if (!key || !isDraggedBotPinned(key)) {
+          return
+        }
+
+        event.preventDefault()
+        event.stopPropagation()
+        const resolved = resolveDraggedBot(key, roster, profiles, botMetaMap)
+
+        if (!resolved) {
+          return
+        }
+
+        removePinnedBotOrder(key)
+        void saveBotMeta(resolved.bot, { pinned: false })
+        notify({ kind: 'success', message: `Unpinned ${resolved.label}`, title: 'Bot unpinned' })
+      }}
+      ref={scrollRef}
+    >
       {blocks ? (
         blocks.map(block => {
           if (block.rows.length === 0) {

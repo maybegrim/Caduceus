@@ -165,3 +165,68 @@ export function importProfileArchive(
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
   })
 }
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+
+  return btoa(binary)
+}
+
+async function fileToDataUrl(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const mime = file.type || 'application/gzip'
+
+  return `data:${mime};base64,${bytesToBase64(bytes)}`
+}
+
+export async function stageProfileArchiveUpload(file: File): Promise<{ path: string }> {
+  let baseDir = ''
+
+  try {
+    const listing = await hermesApi<{ path?: string; root?: string }>({
+      path: '/api/files',
+      timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+    })
+    baseDir = (listing.path || listing.root || '').trim()
+  } catch {
+    baseDir = ''
+  }
+
+  const safeName =
+    (file.name || 'profile.tar.gz')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[.-]+|[.-]+$/g, '') || 'profile.tar.gz'
+  const stagedName = `.caduceus-import-${Date.now()}-${safeName}`
+  const targetPath = baseDir ? `${baseDir.replace(/[\\/]+$/, '')}/${stagedName}` : stagedName
+  const dataUrl = await fileToDataUrl(file)
+
+  const uploaded = await hermesApi<{ entry?: { path?: string }; ok: boolean; path?: string }>({
+    path: '/api/files/upload',
+    method: 'POST',
+    body: { path: targetPath, data_url: dataUrl, overwrite: true },
+    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  })
+
+  return { path: uploaded.entry?.path || uploaded.path || targetPath }
+}
+
+export async function removeStagedProfileArchive(path: string): Promise<void> {
+  if (!path) {
+    return
+  }
+
+  try {
+    await hermesApi<{ ok: boolean }>({
+      path: '/api/files',
+      method: 'DELETE',
+      body: { path }
+    })
+  } catch {
+    return
+  }
+}

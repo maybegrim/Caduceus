@@ -288,6 +288,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         },
         ...pluginPages.map(page => ({
           ...page,
+          label: page.route === '/kanban' ? 'Kanban Board' : page.label,
           area: 'plugin' as const,
           metric: 'ia.rail.plugin' as const,
           spot: undefined,

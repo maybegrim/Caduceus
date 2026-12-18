@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useConnectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
@@ -123,6 +123,7 @@ import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { useAgentSettingsItems } from './agent-settings-items'
+import { useCaduceusPaletteGroups } from './caduceus-bot-items'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
@@ -158,47 +159,27 @@ function runProjectRow(
   goToProject(project.id, { newSession: Boolean(event?.metaKey || event?.ctrlKey) })
 }
 
-interface PaletteItem {
-  /** Keybind action id — its live combo renders as a hotkey hint. */
+export interface PaletteItem {
   action?: string
-  /** Renders a trailing check: this row IS the current setting (theme, mode). */
   active?: boolean
-  /** Static trailing combo hint for a modifier-variant select (e.g. `mod+enter`). */
   comboHint?: string
-  /** A second line under the label (the redesign's renamed places: "Formerly Sessions"). */
   description?: string
-  /** Short note beside the label — state the row acts on (a version, a count). */
   detail?: string
-  /** `state` when the row will change what `detail` says (a toggle's on/off). */
   detailVariant?: keyof typeof HUD_NOTE_VARIANT
   icon: IconComponent
   id: string
-  /** Keep the palette open after running (live-preview pickers like theme/mode). */
   keepOpen?: boolean
   keywords?: string[]
   label: string
-  /** Label shown while ⌘/⌃ is held — previews the modifier-variant action. */
+  leading?: ReactNode
   modLabel?: string
-  /**
-   * Runs when the row becomes the cmdk highlight (arrow keys or hover). When
-   * a row has no onHighlight, a highlight on it clears the live preview.
-   */
   onHighlight?: () => void
-  /**
-   * When set, ⌘/⌃-select (or ⌘-Enter) opens a new tab and ⇧⌘-select pops a
-   * window — matching sidebar session rows. Plain select stays in-place.
-   * Receives the last selector event so the modifiers can be read.
-   */
   runWithEvent?: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => void
-  /** Action to run when selected. Mutually exclusive with `to`. */
   run?: () => void
-  /** Open a nested palette page (VS Code-style "choose X → options"). */
   to?: string
 }
 
-interface PaletteGroup {
-  /** Optional: a headingless group renders as a bare action row (e.g. the
-   *  "Install theme…" entry pinned atop the theme picker). */
+export interface PaletteGroup {
   heading?: string
   items: PaletteItem[]
 }
@@ -443,7 +424,11 @@ const PaletteRow = memo(function PaletteRow({
       onSelect={() => onSelectItem(item)}
       value={paletteValue(item)}
     >
-      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+      {item.leading ? (
+        <span className="inline-flex shrink-0 items-center justify-center">{item.leading}</span>
+      ) : (
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+      )}
       {item.description ? (
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="truncate">
@@ -1481,10 +1466,19 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // list the search itself asked for. A renamed place found by its classic word leads (the redesign's
   // root list only): the person typed a name the app no longer shows.
   const oldNameGroups = useOldNameRows(search, portal && !page, go)
+  const { botsGroup, newThreadGroup, quickActionsGroup } = useCaduceusPaletteGroups({ go, search })
 
   const groups = useMemo(
-    () => [...oldNameGroups, ...baseGroups, ...searchGroups, ...branchGroup],
-    [baseGroups, branchGroup, oldNameGroups, searchGroups]
+    () => [
+      ...oldNameGroups,
+      ...(botsGroup ? [botsGroup] : []),
+      ...(newThreadGroup ? [newThreadGroup] : []),
+      quickActionsGroup,
+      ...baseGroups,
+      ...searchGroups,
+      ...branchGroup
+    ],
+    [baseGroups, botsGroup, branchGroup, newThreadGroup, oldNameGroups, quickActionsGroup, searchGroups]
   )
 
   // Settings-scoped page (⌘K on the Settings overlay, or its search pill):

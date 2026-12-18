@@ -13,6 +13,7 @@
  * dialogs and the backend share the filesystem for local and pooled backends.
  */
 
+import { removeStagedProfileArchive, stageProfileArchiveUpload } from '@/api/profiles'
 import { isLayoutNode, normalize } from '@/components/pane-shell/tree/model'
 import { $layoutTree, markActivePreset, persistTree } from '@/components/pane-shell/tree/store'
 import { exportProfileArchive, importProfileArchive } from '@/hermes'
@@ -20,6 +21,7 @@ import { translateNow } from '@/i18n'
 import { UnsupportedProfileExportRouteError } from '@/lib/browser-profile'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { BrowserApiError } from '@/lib/browser-transport'
+import { downloadBlob } from '@/lib/download'
 import { modePref, skinPref, type ThemeMode } from '@/themes/context'
 import { BUILTIN_THEMES } from '@/themes/presets'
 import type { DesktopTheme } from '@/themes/types'
@@ -140,12 +142,96 @@ export function applyDesktopOverlay(profile: string, overlay: null | ProfileDesk
 /** Import an archive, apply its desktop overlay, return the new profile name. */
 export async function importProfileBundle(archive: string, name?: string): Promise<string> {
   const result = await importProfileArchive(archive, name)
-  // An import never lands on a live profile's name, so a folder or startup profile stored under
-  // it was left by a profile deleted before delete dropped them.
   dropBrowserProfilePrefs(result.name)
   applyDesktopOverlay(result.name, result.desktop)
 
   return result.name
+}
+
+export async function importProfileFromFile(file: File, name?: string): Promise<string> {
+  const { path } = await stageProfileArchiveUpload(file)
+
+  try {
+    return await importProfileBundle(path, name)
+  } finally {
+    await removeStagedProfileArchive(path)
+  }
+}
+
+function parseDownloadFilename(header: null | string, fallback: string): string {
+  if (!header) {
+    return fallback
+  }
+
+  const extended = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/)
+  const quoted = header.match(/filename\s*=\s*"([^"\r\n]+)"/)
+  const bare = header.match(/filename\s*=\s*([^;\r\n]+)/)
+  let raw = quoted?.[1] || bare?.[1]?.trim() || ''
+
+  if (extended?.[1]) {
+    try {
+      raw = decodeURIComponent(extended[1].trim())
+    } catch {
+      raw = extended[1].trim()
+    }
+  }
+
+  const basename = raw.split(/[\\/]/).filter(Boolean).pop()?.trim() || ''
+
+  return basename || fallback
+}
+
+async function downloadArchiveDirect(target: string, overlay: ProfileDesktopOverlay): Promise<{ filename: string }> {
+  const win = window as Window & { __HERMES_BASE_PATH__?: string }
+  const rawBase = typeof win.__HERMES_BASE_PATH__ === 'string' ? win.__HERMES_BASE_PATH__ : ''
+  const basePath = rawBase.replace(/\/+$/, '')
+  const path = `${basePath}/api/profiles/${encodeURIComponent(target)}/export/download`
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ extra_files: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(overlay, null, 2) } })
+  })
+
+  if (!response.ok) {
+    throw new BrowserApiError(response.status, await response.text(), path)
+  }
+
+  if (/^text\/html\b/i.test(response.headers.get('content-type') || '')) {
+    throw new UnsupportedProfileExportRouteError(path)
+  }
+
+  const filename = parseDownloadFilename(response.headers.get('content-disposition'), `${target}.tar.gz`)
+  downloadBlob(await response.blob(), filename)
+
+  return { filename }
+}
+
+function pickBrowserArchiveFile(): Promise<File | null> {
+  if (typeof document === 'undefined') {
+    return Promise.resolve(null)
+  }
+
+  return new Promise(resolve => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.tar.gz,.tgz,.zip'
+    input.style.display = 'none'
+
+    let settled = false
+    const finish = (file: File | null) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      input.remove()
+      resolve(file)
+    }
+
+    input.addEventListener('change', () => finish(input.files?.[0] ?? null), { once: true })
+    input.addEventListener('cancel', () => finish(null), { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
 }
 
 /** The profile the export pickers should default to — the active one. */
@@ -200,8 +286,10 @@ export async function runExportProfileFlow(
 
   if (!pick) {
     const download = window.hermesDesktop?.profile?.downloadArchive
+    const win = window as Window & { __HERMES_UI_SURFACE__?: string }
+    const isWebappSurface = win.__HERMES_UI_SURFACE__ === 'webapp'
 
-    if (!download) {
+    if (!download && !isWebappSurface) {
       notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'))
 
       return null
@@ -209,10 +297,12 @@ export async function runExportProfileFlow(
 
     try {
       const overlay = buildDesktopOverlay(target)
-      const { filename } = await download(target, {
-        ...(options?.connectionId ? { connectionId: options.connectionId } : {}),
-        extraFiles: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(overlay, null, 2) }
-      })
+      const { filename } = download
+        ? await download(target, {
+            ...(options?.connectionId ? { connectionId: options.connectionId } : {}),
+            extraFiles: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(overlay, null, 2) }
+          })
+        : await downloadArchiveDirect(target, overlay)
       notify({ kind: 'success', title: translateNow('profiles.exported'), message: filename })
 
       return filename
@@ -252,25 +342,54 @@ export async function runExportProfileFlow(
 /** Pick an archive and import it as a new profile; lands the user in it on a
  *  fresh chat. Returns the new profile name, or null when cancelled/failed. */
 export async function runImportProfileFlow(): Promise<null | string> {
-  const paths = await window.hermesDesktop?.selectPaths?.({
-    title: translateNow('profiles.importProfile'),
-    multiple: false,
-    filters: ARCHIVE_FILTERS
-  })
+  const selectPaths = window.hermesDesktop?.selectPaths
 
-  const archive = paths?.[0]
+  if (selectPaths) {
+    const paths = await selectPaths({
+      title: translateNow('profiles.importProfile'),
+      multiple: false,
+      filters: ARCHIVE_FILTERS
+    })
 
-  if (!archive) {
+    const archive = paths?.[0]
+
+    if (!archive) {
+      return null
+    }
+
+    try {
+      const name = await importProfileBundle(archive)
+      notify({ kind: 'success', title: translateNow('profiles.imported'), message: name })
+      try {
+        await refreshActiveProfile()
+        selectProfile(name)
+      } catch {
+        return name
+      }
+
+      return name
+    } catch (error) {
+      notifyError(error, translateNow('profiles.failedImport'))
+
+      return null
+    }
+  }
+
+  const file = await pickBrowserArchiveFile()
+
+  if (!file) {
     return null
   }
 
   try {
-    const name = await importProfileBundle(archive)
+    const name = await importProfileFromFile(file)
     notify({ kind: 'success', title: translateNow('profiles.imported'), message: name })
-    // Same landing as CreateProfileDialog's onCreated: refresh the list, then
-    // switch into the new profile on a fresh chat.
-    await refreshActiveProfile()
-    selectProfile(name)
+    try {
+      await refreshActiveProfile()
+      selectProfile(name)
+    } catch {
+      return name
+    }
 
     return name
   } catch (error) {

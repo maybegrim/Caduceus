@@ -2,7 +2,6 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useId } from 'react'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
-import { Codicon } from '@/components/ui/codicon'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { $pluginRecords } from '@/contrib/plugins-store'
@@ -131,20 +130,16 @@ export function SimplifiedBotChatRow({
             }
           }}
         >
-          {appearance !== 'hidden' &&
-            (loading ? (
-              <span className="portal-agent-avatar">
-                <Codicon className="animate-spin" name="loading" />
-              </span>
-            ) : (
-              <AgentOrb
-                className="portal-agent-avatar"
-                connectionId={agent.connectionId}
-                profile={agent.profile}
-                showActivityDots
-                size={46}
-              />
-            ))}
+          {appearance !== 'hidden' && (
+            <AgentOrb
+              className="portal-agent-avatar"
+              connectionId={agent.connectionId}
+              motion={loading ? 'always' : undefined}
+              profile={agent.profile}
+              showActivityDots
+              size={46}
+            />
+          )}
           <span className="portal-agent-text">
             <OverflowTip label={appearance === 'hidden' ? undefined : agent.label}>
               <span className="portal-agent-name" id={nameId}>

@@ -14,12 +14,13 @@ import { KbdCombo } from '@/components/ui/kbd'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { FolderOpen, MessageSquarePlus, Plus, Users } from '@/lib/icons'
+import { FolderOpen, MessageSquarePlus, Plus, Upload, Users } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
+import { runImportProfileFlow } from '@/store/profile-share'
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
 
@@ -148,18 +149,20 @@ export function PortalSidebarHead({
               <Plus aria-hidden className="size-4" />
               <span>New Bot</span>
             </DropdownMenuItem>
-            {botModeLoaded && (
-              <DropdownMenuItem onSelect={() => $hermesBotNewGroupOpen.set(true)}>
-                <Users aria-hidden className="size-4" />
-                <span>New Group Room</span>
-              </DropdownMenuItem>
-            )}
+            <DropdownMenuItem onSelect={() => $hermesBotNewGroupOpen.set(true)}>
+              <Users aria-hidden className="size-4" />
+              <span>New Group Room</span>
+            </DropdownMenuItem>
             {botModeLoaded && (
               <DropdownMenuItem onSelect={() => $hermesBotNewFolderOpen.set(true)}>
                 <FolderOpen aria-hidden className="size-4" />
                 <span>New Folder</span>
               </DropdownMenuItem>
             )}
+            <DropdownMenuItem onSelect={() => void runImportProfileFlow()}>
+              <Upload aria-hidden className="size-4" />
+              <span>Import Bot Archive…</span>
+            </DropdownMenuItem>
             {onNewChat && (
               <>
                 <DropdownMenuSeparator />

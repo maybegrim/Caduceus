@@ -12,7 +12,8 @@ import { Input } from '@/components/ui/input'
 import { PopoverContent } from '@/components/ui/popover'
 import { WinkfoldAvatarPicker } from '@/components/ui/winkfold-avatar-picker'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
-import { Clock, MessageSquarePlus, Palette, Pin, Settings, X } from '@/lib/icons'
+import { Brain, Clock, Download, MessageSquarePlus, Palette, Pin, Settings, X } from '@/lib/icons'
+import { HermesBotBrainTab } from './hermesbot-bot-brain-tab'
 import { isBotPinnedInSidebar } from './hermesbot-pinned-bots'
 import { resolveBotAccentColor } from '@/lib/winkfold-spec'
 import { $botMeta, $lastRoster, saveBotMeta } from '@/plugins/hermes-bots/data'
@@ -20,6 +21,7 @@ import { botRosterMeta } from '@/plugins/hermes-bots/routing'
 import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { $portalAgentAvatars, resolvePortalAgentAvatar, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 import { $profileColors, setProfileColor } from '@/store/profile'
+import { runExportProfileFlow } from '@/store/profile-share'
 
 interface HermesBotCustomizePopoverProps {
   identity: ChatHeaderIdentity
@@ -53,7 +55,7 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
   const initialDescription = (meta?.description ?? bot.description ?? '').trim()
   const isPinned = isBotPinnedInSidebar({ profile }, bot, meta)
 
-  const [tab, setTab] = useState<'avatar' | 'profile'>('profile')
+  const [tab, setTab] = useState<'avatar' | 'brain' | 'profile'>('profile')
   const [title, setTitle] = useState(initialTitle)
   const [description, setDescription] = useState(initialDescription)
   const [saving, setSaving] = useState(false)
@@ -113,10 +115,14 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
     void navigate(CRON_ROUTE)
   }
 
+  const handleExportBot = () => {
+    void runExportProfileFlow(profile, { connectionId })
+  }
+
   return (
     <PopoverContent
       align="start"
-      className="hb-bot-popover"
+      className="hb-bot-popover w-[360px] max-w-[calc(100vw-24px)]"
       data-no-drag=""
       data-slot="hb-bot-customize-popover"
       side="bottom"
@@ -161,6 +167,17 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
         >
           <Palette aria-hidden className="size-3.5" />
           <span>Avatar &amp; Accent</span>
+        </button>
+        <button
+          aria-selected={tab === 'brain'}
+          className="hb-bot-popover-tab"
+          data-active={tab === 'brain' ? 'true' : undefined}
+          onClick={() => setTab('brain')}
+          role="tab"
+          type="button"
+        >
+          <Brain aria-hidden className="size-3.5" />
+          <span>Brain</span>
         </button>
       </div>
 
@@ -223,9 +240,13 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
               <Clock aria-hidden className="size-4" />
               <span>Bot Routines</span>
             </button>
+            <button className="hb-bot-popover-action" onClick={handleExportBot} type="button">
+              <Download aria-hidden className="size-4" />
+              <span>Export Bot</span>
+            </button>
           </div>
         </div>
-      ) : (
+      ) : tab === 'avatar' ? (
         <div className="hb-bot-popover-picker">
           <WinkfoldAvatarPicker
             color={resolvedColor}
@@ -235,6 +256,12 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
             shape={meta?.shape || resolvedAvatar.shape}
           />
         </div>
+      ) : (
+        <HermesBotBrainTab
+          connectionId={connectionId}
+          onOpenFullSettings={handleOpenSettings}
+          profile={profile}
+        />
       )}
     </PopoverContent>
   )
