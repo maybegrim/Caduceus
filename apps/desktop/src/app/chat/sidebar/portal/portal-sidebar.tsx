@@ -99,6 +99,7 @@ import { filterPortalSessions, sortPortalSessions } from './portal-session-filte
 import { PortalSidebarHead, usePortalSidebarSearch } from './portal-sidebar-head'
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
+import { HermesBotRunningRoutinesTray } from './hermesbot-running-routines-tray'
 import { UsageStatsCard } from './usage-stats-card'
 import { useSyncPortalBackendProjects } from './use-sync-portal-backend-projects'
 
@@ -1056,6 +1057,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         />
       )}
       <WorktreeDialog />
+      <HermesBotRunningRoutinesTray />
       <UsageStatsCard />
       <PortalSidebarLiveRegion sessions={all} />
       <PortalSubagentPopoverHost />

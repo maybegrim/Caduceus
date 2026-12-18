@@ -3662,3 +3662,199 @@ button.portal-section-title:hover {
 .portal-sidebar .portal-agent-sessions .portal-session-row[aria-current='page']::after {
   box-shadow: none;
 }
+
+@keyframes hb-routine-tray-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hb-routine-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.hb-running-routines-tray {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.375rem 0.5rem;
+  border-top: 1px solid var(--portal-stroke-hairline);
+  background: var(--portal-surface-card);
+  animation: hb-routine-tray-enter 160ms var(--portal-ease-smooth);
+}
+
+.hb-routine-tray-header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.375rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: transparent;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-semibold);
+  cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease-smooth);
+}
+
+.hb-routine-tray-header:hover {
+  background: var(--portal-surface-row-hover);
+}
+
+.hb-routine-tray-count {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-routine-tray-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  transform: rotate(-90deg);
+  transition: transform var(--portal-motion-fast) var(--portal-ease-smooth);
+}
+
+.hb-routine-tray-header[data-open='true'] .hb-routine-tray-chevron {
+  transform: rotate(0deg);
+}
+
+.hb-routine-tray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.hb-routine-tray-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: var(--portal-radius-control);
+  transition: background-color var(--portal-motion-fast) var(--portal-ease-smooth);
+}
+
+.hb-routine-tray-row:hover {
+  background: var(--portal-surface-row-hover);
+}
+
+.hb-routine-tray-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3125rem 0.375rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hb-routine-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.hb-routine-live-dot {
+  display: inline-block;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--portal-text-brand);
+  animation: hb-routine-pulse 1.6s ease-in-out infinite;
+}
+
+.hb-routine-avatar-wrap .hb-routine-live-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  border: 1.5px solid var(--portal-surface-card);
+}
+
+.hb-routine-tray-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.0625rem;
+}
+
+.hb-routine-tray-title {
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-routine-tray-meta {
+  overflow: hidden;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-micro-size);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-routine-stop-btn {
+  display: inline-flex;
+  width: 1.625rem;
+  height: 1.625rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-inline-end: 0.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--portal-radius-control);
+  background: transparent;
+  color: var(--portal-text-tertiary);
+  cursor: pointer;
+  transition: color var(--portal-motion-fast) var(--portal-ease-smooth),
+    background-color var(--portal-motion-fast) var(--portal-ease-smooth),
+    border-color var(--portal-motion-fast) var(--portal-ease-smooth);
+}
+
+.hb-routine-stop-btn:hover:not(:disabled) {
+  border-color: var(--portal-stroke-hairline);
+  background: var(--portal-surface-danger);
+  color: var(--portal-text-danger);
+}
+
+.hb-routine-stop-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-running-routines-tray,
+  .hb-routine-live-dot {
+    animation: none;
+  }
+}
