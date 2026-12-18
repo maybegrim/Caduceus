@@ -13,7 +13,8 @@
   <a href="#visual-tour">Visual Tour</a> ·
   <a href="#key-features">Key Features</a> ·
   <a href="#installation--prerequisites">Installation</a> ·
-  <a href="#development--build-from-source">Build from Source</a>
+  <a href="#development--build-from-source">Build from Source</a> ·
+  <a href="#want-to-contribute-a-feature">Contribute</a>
 </p>
 
 ---
@@ -134,6 +135,60 @@ pnpm run test
 pnpm run build:web
 pnpm run build:tauri
 ```
+
+---
+
+## Want to Contribute a Feature?
+
+Pull requests for bug fixes, polish, and new frontend features are welcome.
+
+### Scope Rules
+
+- **Frontend-only:** Keep all changes inside `apps/desktop/`, `apps/tauri/`, `apps/shared/`, or `docs/`.
+- **Do not touch Hermes's Python backend** and **do not re-introduce Electron** dependencies or scripts.
+- **No personal data or secrets:** Never commit local user paths, tokens, keys, or personal bot/session fixtures. Use generic synthetic data in tests and screenshots.
+
+### Review & Ownership
+
+Before opening a pull request, make sure **you** stay accountable for the result:
+
+- Personally review every line of your diff and make sure you understand how it works.
+- Run the app live against a real Hermes gateway and exercise every changed path yourself.
+- Complete every check below before opening your PR — unverified or untested PRs will be closed.
+
+### Required Pre-PR Checks
+
+Run all checks from the repository root:
+
+```bash
+pnpm --dir apps/desktop exec tsc --noEmit -p tsconfig.json
+pnpm --dir apps/desktop exec vitest run
+pnpm --dir apps/desktop exec vite build --outDir dist-webapp
+```
+
+Add or update a focused unit test covering the new behavior or bug fix. If you touch `apps/tauri/`, also run:
+
+```bash
+cargo test
+```
+
+inside `apps/tauri/`.
+
+**Live manual verification:**
+
+- Launch Caduceus (`.\scripts\caduceus-dev.ps1` or your built binary) against a running Hermes gateway.
+- Test your change in both **Obsidian Dark** and **Daylight Light** modes.
+- Open DevTools and confirm zero runtime or React console errors.
+- Capture before/after screenshots (or a short clip) for any UI change.
+
+### PR Format
+
+GitHub automatically pre-fills `.github/PULL_REQUEST_TEMPLATE.md` when you open a PR. Include:
+
+- **Summary & Why:** What changed and the problem it solves.
+- **Visual Proof:** Before/after screenshots in Obsidian Dark and Daylight Light for UI changes.
+- **Scope & Cleanliness:** Confirm frontend-only scope, no personal data/secrets, and no dead code.
+- **Verification Checklist:** Exact test/build commands run and live manual verification results.
 
 ---
 
