@@ -1,0 +1,10 @@
+packages:
+  - apps/desktop
+  - apps/shared
+
+minimumReleaseAgeExclude:
+  - '@winkfold/avatars@2.4.0'
+
+allowBuilds:
+  esbuild@0.28.2: true
+  unicode-animations: false

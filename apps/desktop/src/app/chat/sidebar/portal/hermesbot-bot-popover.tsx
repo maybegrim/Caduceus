@@ -1,0 +1,241 @@
+import { useStore } from '@nanostores/react'
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router'
+
+import { agentPageHref } from '@/app/agent-settings/landing'
+import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
+import { CRON_ROUTE } from '@/app/routes'
+import { selectRoutine } from '@/app/routines/routines-store'
+import { AgentOrb } from '@/components/ui/agent-orb'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { PopoverContent } from '@/components/ui/popover'
+import { WinkfoldAvatarPicker } from '@/components/ui/winkfold-avatar-picker'
+import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
+import { Clock, MessageSquarePlus, Palette, Pin, Settings, X } from '@/lib/icons'
+import { isBotPinnedInSidebar } from './hermesbot-pinned-bots'
+import { resolveBotAccentColor } from '@/lib/winkfold-spec'
+import { $botMeta, $lastRoster, saveBotMeta } from '@/plugins/hermes-bots/data'
+import { botRosterMeta } from '@/plugins/hermes-bots/routing'
+import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
+import { $portalAgentAvatars, resolvePortalAgentAvatar, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
+import { $profileColors, setProfileColor } from '@/store/profile'
+
+interface HermesBotCustomizePopoverProps {
+  identity: ChatHeaderIdentity
+  onClose: () => void
+}
+
+export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustomizePopoverProps) {
+  const navigate = useNavigate()
+  const roster = useStore($lastRoster)
+  const botMetaMap = useStore($botMeta)
+  const portalAvatars = useStore($portalAgentAvatars)
+  const profileColors = useStore($profileColors)
+
+  const profile = identity.profile || 'default'
+  const connectionId = identity.connectionId ?? null
+
+  const bot = hydrateRosterBot(
+    {
+      name: profile,
+      connectionId: connectionId ?? undefined,
+      targetProfile: profile,
+      sourceScoped: Boolean(connectionId)
+    },
+    roster
+  )
+  const meta = botRosterMeta(bot, botMetaMap)
+  const resolvedAvatar = resolvePortalAgentAvatar(profile, portalAvatars, profileColors, undefined, connectionId)
+  const resolvedColor = resolveBotAccentColor(profile, connectionId, meta?.color)
+
+  const initialTitle = meta?.title?.trim() || ''
+  const initialDescription = (meta?.description ?? bot.description ?? '').trim()
+  const isPinned = isBotPinnedInSidebar({ profile }, bot, meta)
+
+  const [tab, setTab] = useState<'avatar' | 'profile'>('profile')
+  const [title, setTitle] = useState(initialTitle)
+  const [description, setDescription] = useState(initialDescription)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    setTitle(initialTitle)
+    setDescription(initialDescription)
+  }, [initialDescription, initialTitle, profile])
+
+  const dirty = title.trim() !== initialTitle || description.trim() !== initialDescription
+
+  const handleSaveProfile = async () => {
+    setSaving(true)
+
+    try {
+      await saveBotMeta(bot, {
+        title: title.trim() || undefined,
+        description: description.trim() || undefined
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleShapeChange = (nextShape: string) => {
+    setPortalAgentAvatar(profile, { shape: nextShape }, connectionId)
+    void saveBotMeta(bot, { shape: nextShape, custom: true })
+  }
+
+  const handleColorChange = (nextColor: string) => {
+    setPortalAgentAvatar(profile, { color: nextColor }, connectionId)
+
+    if (!connectionId || connectionId === 'local') {
+      setProfileColor(profile, nextColor)
+    }
+
+    void saveBotMeta(bot, { color: nextColor, custom: true })
+  }
+
+  const handleNewThread = () => {
+    startSimplifiedAgentSession({
+      connectionId,
+      profile,
+      targetProfile: profile
+    })
+    onClose()
+  }
+
+  const handleOpenSettings = () => {
+    onClose()
+    void navigate(agentPageHref({ connectionId, profile }))
+  }
+
+  const handleOpenRoutines = () => {
+    selectRoutine(null)
+    onClose()
+    void navigate(CRON_ROUTE)
+  }
+
+  return (
+    <PopoverContent
+      align="start"
+      className="hb-bot-popover"
+      data-no-drag=""
+      data-slot="hb-bot-customize-popover"
+      side="bottom"
+      sideOffset={6}
+    >
+      <div className="hb-bot-popover-head">
+        <AgentOrb connectionId={connectionId} profile={profile} size={40} />
+        <div className="hb-bot-popover-identity">
+          <div className="hb-bot-popover-name">{identity.title}</div>
+          <div className="hb-bot-popover-sub">{initialTitle || initialDescription || `@${profile}`}</div>
+        </div>
+        <Button
+          aria-label="Close"
+          className="hb-bot-popover-close"
+          onClick={onClose}
+          size="icon-xs"
+          type="button"
+          variant="ghost"
+        >
+          <X aria-hidden className="size-3.5" />
+        </Button>
+      </div>
+
+      <div className="hb-bot-popover-tabs" role="tablist">
+        <button
+          aria-selected={tab === 'profile'}
+          className="hb-bot-popover-tab"
+          data-active={tab === 'profile' ? 'true' : undefined}
+          onClick={() => setTab('profile')}
+          role="tab"
+          type="button"
+        >
+          Profile
+        </button>
+        <button
+          aria-selected={tab === 'avatar'}
+          className="hb-bot-popover-tab"
+          data-active={tab === 'avatar' ? 'true' : undefined}
+          onClick={() => setTab('avatar')}
+          role="tab"
+          type="button"
+        >
+          <Palette aria-hidden className="size-3.5" />
+          <span>Avatar &amp; Accent</span>
+        </button>
+      </div>
+
+      {tab === 'profile' ? (
+        <div className="hb-bot-popover-body">
+          <form
+            className="hb-bot-popover-form"
+            onSubmit={event => {
+              event.preventDefault()
+              if (dirty && !saving) {
+                void handleSaveProfile()
+              }
+            }}
+          >
+            <label className="hb-bot-popover-field">
+              <span className="hb-bot-popover-label">Display Title / Role</span>
+              <Input
+                onChange={event => setTitle(event.target.value)}
+                placeholder="e.g. Team lead, Researcher"
+                value={title}
+              />
+            </label>
+
+            <label className="hb-bot-popover-field">
+              <span className="hb-bot-popover-label">Short Description</span>
+              <Input
+                onChange={event => setDescription(event.target.value)}
+                placeholder="What this bot helps with"
+                value={description}
+              />
+            </label>
+
+            {dirty && (
+              <div className="hb-bot-popover-save-row">
+                <Button disabled={saving} size="sm" type="submit">
+                  {saving ? 'Saving…' : 'Save changes'}
+                </Button>
+              </div>
+            )}
+          </form>
+
+          <div className="hb-bot-popover-actions">
+            <button
+              className="hb-bot-popover-action"
+              onClick={() => void saveBotMeta(bot, { pinned: !isPinned })}
+              type="button"
+            >
+              <Pin aria-hidden className="size-4" />
+              <span>{isPinned ? 'Unpin Bot from Top Shelf' : 'Pin Bot to Top Shelf'}</span>
+            </button>
+            <button className="hb-bot-popover-action" onClick={handleNewThread} type="button">
+              <MessageSquarePlus aria-hidden className="size-4" />
+              <span>New Thread with {identity.title}</span>
+            </button>
+            <button className="hb-bot-popover-action" onClick={handleOpenSettings} type="button">
+              <Settings aria-hidden className="size-4" />
+              <span>Edit Full Profile &amp; Instructions</span>
+            </button>
+            <button className="hb-bot-popover-action" onClick={handleOpenRoutines} type="button">
+              <Clock aria-hidden className="size-4" />
+              <span>Bot Routines</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="hb-bot-popover-picker">
+          <WinkfoldAvatarPicker
+            color={resolvedColor}
+            onColor={handleColorChange}
+            onShape={handleShapeChange}
+            profile={profile}
+            shape={meta?.shape || resolvedAvatar.shape}
+          />
+        </div>
+      )}
+    </PopoverContent>
+  )
+}

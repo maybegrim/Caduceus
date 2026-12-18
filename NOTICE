@@ -1,0 +1,16 @@
+Caduceus
+Copyright (c) 2026 maybegrim
+
+This project is a standalone, frontend-only desktop client for Hermes Agent.
+It builds upon and incorporates open-source work from the following projects:
+
+- Hermes Agent (https://github.com/NousResearch/hermes-agent)
+  Copyright (c) 2025 Nous Research
+  Licensed under the MIT License.
+  Provides the upstream desktop web frontend foundation, gateway protocol,
+  and bundled classic artwork assets.
+
+- Winkfold Avatars (@winkfold/avatars, https://github.com/AdityaKodez/winkfold)
+  Copyright (c) AdityaKodez
+  Licensed under the MIT License.
+  Provides the animated SVG avatar packs and palettes.

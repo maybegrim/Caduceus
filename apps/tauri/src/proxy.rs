@@ -1,0 +1,1459 @@
+use crate::gateway::GatewayClient;
+use axum::body::{to_bytes, Body};
+use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{FromRequestParts, Query, Request, State};
+use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::Router;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use tauri::Manager;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as TungWsMessage;
+use url::Url;
+
+const MAX_BATCH_BODY_BYTES: usize = 8 * 1024;
+const MAX_BATCH_TICKETS: usize = 64;
+const MAX_API_BODY_BYTES: usize = 64 * 1024 * 1024;
+const TICKET_TTL_SECONDS: u32 = 30;
+
+#[derive(Clone)]
+pub struct ProxyConfig {
+    pub gateway: Arc<GatewayClient>,
+    pub dev_url: Option<String>,
+    pub static_dir: Option<PathBuf>,
+    pub session_token: String,
+    pub app_handle: Option<Arc<OnceLock<tauri::AppHandle>>>,
+}
+
+#[derive(Clone)]
+struct ProxyState {
+    config: ProxyConfig,
+    http_client: reqwest::Client,
+}
+
+pub async fn start_proxy(config: ProxyConfig) -> Result<(u16, JoinHandle<()>), String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("failed to bind loopback proxy: {}", e))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("failed to read proxy addr: {}", e))?
+        .port();
+
+    let http_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("failed to build http client: {}", e))?;
+
+    let state = Arc::new(ProxyState {
+        config,
+        http_client,
+    });
+
+    let app = Router::new()
+        .route("/__hermesbot/window/start-drag", post(handle_window_start_drag))
+        .route("/__hermesbot/window/minimize", post(handle_window_minimize))
+        .route(
+            "/__hermesbot/window/toggle-maximize",
+            post(handle_window_toggle_maximize),
+        )
+        .route("/__hermesbot/window/close", post(handle_window_close))
+        .route("/__hermesbot/window/state", get(handle_window_state))
+        .route("/api/webapp/socket-ticket", post(handle_socket_ticket))
+        .route("/api", any(handle_api))
+        .route("/api/{*rest}", any(handle_api))
+        .fallback(any(handle_frontend))
+        .with_state(state);
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    Ok((port, handle))
+}
+
+fn main_window(state: &ProxyState) -> Option<tauri::WebviewWindow> {
+    state
+        .config
+        .app_handle
+        .as_ref()
+        .and_then(|slot| slot.get())
+        .and_then(|app| app.get_webview_window("main"))
+}
+
+async fn handle_window_start_drag(State(state): State<Arc<ProxyState>>) -> Response {
+    if let Some(win) = main_window(&state) {
+        let _ = win.start_dragging();
+    }
+    json_ok(serde_json::json!({ "ok": true }))
+}
+
+async fn handle_window_minimize(State(state): State<Arc<ProxyState>>) -> Response {
+    if let Some(win) = main_window(&state) {
+        let _ = win.minimize();
+    }
+    json_ok(serde_json::json!({ "ok": true }))
+}
+
+async fn handle_window_toggle_maximize(State(state): State<Arc<ProxyState>>) -> Response {
+    let mut maximized = false;
+    if let Some(win) = main_window(&state) {
+        let is_max = win.is_maximized().unwrap_or(false);
+        if is_max {
+            let _ = win.unmaximize();
+            maximized = false;
+        } else {
+            let _ = win.maximize();
+            maximized = true;
+        }
+    }
+    json_ok(serde_json::json!({ "maximized": maximized }))
+}
+
+async fn handle_window_close(State(state): State<Arc<ProxyState>>) -> Response {
+    if let Some(win) = main_window(&state) {
+        let _ = win.close();
+    }
+    json_ok(serde_json::json!({ "ok": true }))
+}
+
+async fn handle_window_state(State(state): State<Arc<ProxyState>>) -> Response {
+    let maximized = main_window(&state)
+        .and_then(|win| win.is_maximized().ok())
+        .unwrap_or(false);
+    json_ok(serde_json::json!({ "maximized": maximized }))
+}
+
+pub fn inject_bootstrap_html(html: &str, session_token: &str) -> String {
+    let quoted_token = serde_json::to_string(session_token).unwrap_or_else(|_| "\"\"".to_string());
+    let script = format!(
+        "<script>window.__HERMES_UI_SURFACE__=\"webapp\";window.__HERMES_BASE_PATH__=\"\";window.__HERMES_AUTH_REQUIRED__=false;window.__HERMES_DASHBOARD_PROFILE__=\"default\";window.__HERMESBOT_FRAMELESS__=true;window.__HERMESBOT_WINDOW__={{startDrag:()=>fetch('/__hermesbot/window/start-drag',{{method:'POST'}}),minimize:()=>fetch('/__hermesbot/window/minimize',{{method:'POST'}}),toggleMaximize:()=>fetch('/__hermesbot/window/toggle-maximize',{{method:'POST'}}).then(r=>r.json()),close:()=>fetch('/__hermesbot/window/close',{{method:'POST'}}),getState:()=>fetch('/__hermesbot/window/state').then(r=>r.json())}};try{{sessionStorage.setItem(\"hermes.webapp.session.v1:\"+JSON.stringify([location.origin,\"\"]),{});}}catch(e){{}}(function(){{var skip='button,a,input,textarea,select,[role=\"button\"],[contenteditable],[data-no-drag]';document.addEventListener('mousedown',function(e){{if(e.button!==0)return;var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.startDrag();}});document.addEventListener('dblclick',function(e){{var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.toggleMaximize();}});}})();</script>",
+        quoted_token
+    );
+
+    let lower = html.to_ascii_lowercase();
+    if let Some(head_start) = lower.find("<head") {
+        if let Some(rel_end) = lower[head_start..].find('>') {
+            let insert_at = head_start + rel_end + 1;
+            let mut out = String::with_capacity(html.len() + script.len());
+            out.push_str(&html[..insert_at]);
+            out.push_str(&script);
+            out.push_str(&html[insert_at..]);
+            return out;
+        }
+    }
+
+    format!("{}{}", script, html)
+}
+
+pub fn socket_ticket_target(socket: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match socket {
+        "" | "gateway" => Some(("interactive", Some("host"))),
+        "speak-stream" | "transcribe-stream" => Some(("interactive", None)),
+        "host-terminal" => Some(("interactive", None)),
+        "plugin" | "relay" => Some(("native-http", None)),
+        _ => None,
+    }
+}
+
+fn is_profile_collection_route(segment: &str, method: &Method) -> bool {
+    match segment {
+        "sessions" | "export" | "reorder" | "defaults" => true,
+        "active" | "import" => !matches!(*method, Method::PATCH | Method::DELETE),
+        _ => false,
+    }
+}
+
+pub fn native_grant_purpose(path: &str, method: &Method) -> &'static str {
+    let trimmed = path.trim_end_matches('/');
+    if *method == Method::POST && trimmed == "/api/profiles" {
+        return "native-profile-create";
+    }
+    if matches!(*method, Method::PATCH | Method::DELETE) {
+        if let Some(suffix) = trimmed.strip_prefix("/api/profiles/") {
+            if !suffix.is_empty()
+                && !suffix.contains('/')
+                && !is_profile_collection_route(suffix, method)
+            {
+                return "native-profile-registry";
+            }
+        }
+    }
+    "native-http"
+}
+
+fn query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        if k == key {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn scoped_profile_from_request(
+    path: &str,
+    query: Option<&str>,
+    method: &Method,
+    body_profile: Option<&str>,
+) -> Option<String> {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed == "/api/profiles/sessions/sidebar" {
+        if let Some(p) = query_param(query, "recents_profile") {
+            if !p.eq_ignore_ascii_case("all") {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(suffix) = trimmed.strip_prefix("/api/profiles/") {
+        if let Some(seg) = suffix.split('/').next() {
+            if !seg.is_empty() && !is_profile_collection_route(seg, method) {
+                return Some(seg.to_string());
+            }
+        }
+    }
+    if let Some(p) = query_param(query, "profile") {
+        if !p.eq_ignore_ascii_case("all") {
+            return Some(p);
+        }
+    }
+    body_profile
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(ToString::to_string)
+}
+
+fn is_all_profiles_sidebar(path: &str, query: Option<&str>, method: &Method) -> bool {
+    if *method != Method::GET || path.trim_end_matches('/') != "/api/profiles/sessions/sidebar" {
+        return false;
+    }
+    match query_param(query, "recents_profile") {
+        None => true,
+        Some(p) => p.eq_ignore_ascii_case("all"),
+    }
+}
+
+fn is_all_profiles_sessions(path: &str, query: Option<&str>, method: &Method) -> bool {
+    if *method != Method::GET || path.trim_end_matches('/') != "/api/profiles/sessions" {
+        return false;
+    }
+    match query_param(query, "profile") {
+        None => true,
+        Some(p) => p.eq_ignore_ascii_case("all"),
+    }
+}
+
+fn is_all_profiles_cron_jobs(path: &str, query: Option<&str>, method: &Method) -> bool {
+    if *method != Method::GET || path.trim_end_matches('/') != "/api/cron/jobs" {
+        return false;
+    }
+    match query_param(query, "profile") {
+        None => true,
+        Some(p) => p.eq_ignore_ascii_case("all"),
+    }
+}
+
+fn rewrite_query_params(query: Option<&str>, overrides: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<(String, String)> = query
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for (key, val) in overrides {
+        pairs.retain(|(k, _)| k != key);
+        pairs.push(((*key).to_string(), (*val).to_string()));
+    }
+
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in &pairs {
+        ser.append_pair(k, v);
+    }
+    ser.finish()
+}
+
+fn session_recency(row: &serde_json::Value) -> f64 {
+    for key in ["last_active", "updated_at", "started_at", "created_at"] {
+        if let Some(n) = row.get(key).and_then(|v| v.as_f64()) {
+            return n;
+        }
+    }
+    0.0
+}
+
+fn parse_limit(query: Option<&str>, key: &str, fallback: usize) -> usize {
+    query_param(query, key)
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(fallback)
+        .min(500)
+}
+
+fn merge_sidebar_responses(
+    reads: Vec<(String, Result<serde_json::Value, String>)>,
+    recents_limit: usize,
+    cron_limit: usize,
+    messaging_limit: usize,
+) -> serde_json::Value {
+    let mut recents_rows: Vec<serde_json::Value> = Vec::new();
+    let mut cron_rows: Vec<serde_json::Value> = Vec::new();
+    let mut messaging_rows: Vec<serde_json::Value> = Vec::new();
+    let mut truncated = serde_json::Map::new();
+    let mut usage = serde_json::Map::new();
+    let mut errors: Vec<serde_json::Value> = Vec::new();
+    let mut storage = serde_json::Map::new();
+    let mut messaging_total: u64 = 0;
+
+    for (profile, res) in reads {
+        match res {
+            Err(err) => {
+                errors.push(serde_json::json!({ "profile": profile, "error": err }));
+            }
+            Ok(data) => {
+                if let Some(obj) = data.get("storage").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        storage.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(errs) = data.get("errors").and_then(|v| v.as_array()) {
+                    errors.extend(errs.iter().cloned());
+                }
+                if let Some(arr) = data
+                    .get("recents")
+                    .and_then(|v| v.get("sessions"))
+                    .and_then(|v| v.as_array())
+                {
+                    recents_rows.extend(arr.iter().cloned());
+                }
+                if let Some(obj) = data
+                    .get("recents")
+                    .and_then(|v| v.get("profiles_truncated"))
+                    .and_then(|v| v.as_object())
+                {
+                    for (k, v) in obj {
+                        truncated.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(obj) = data
+                    .get("recents")
+                    .and_then(|v| v.get("profiles_usage"))
+                    .and_then(|v| v.as_object())
+                {
+                    for (k, v) in obj {
+                        usage.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(arr) = data
+                    .get("cron")
+                    .and_then(|v| v.get("sessions"))
+                    .and_then(|v| v.as_array())
+                {
+                    cron_rows.extend(arr.iter().cloned());
+                }
+                if let Some(arr) = data
+                    .get("messaging")
+                    .and_then(|v| v.get("sessions"))
+                    .and_then(|v| v.as_array())
+                {
+                    let len = arr.len() as u64;
+                    messaging_total += data
+                        .get("messaging")
+                        .and_then(|v| v.get("total"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(len);
+                    messaging_rows.extend(arr.iter().cloned());
+                }
+            }
+        }
+    }
+
+    recents_rows.sort_by(|a, b| {
+        session_recency(b)
+            .partial_cmp(&session_recency(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    recents_rows.truncate(recents_limit);
+
+    cron_rows.sort_by(|a, b| {
+        session_recency(b)
+            .partial_cmp(&session_recency(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    cron_rows.truncate(cron_limit);
+
+    messaging_rows.sort_by(|a, b| {
+        session_recency(b)
+            .partial_cmp(&session_recency(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    messaging_rows.truncate(messaging_limit);
+
+    serde_json::json!({
+        "recents": {
+            "sessions": recents_rows,
+            "profiles_truncated": truncated,
+            "profiles_usage": usage,
+        },
+        "cron": {
+            "sessions": cron_rows,
+        },
+        "messaging": {
+            "sessions": messaging_rows,
+            "total": messaging_total,
+        },
+        "errors": errors,
+        "storage": storage,
+    })
+}
+
+async fn fetch_gateway_json(
+    state: &ProxyState,
+    api_origin: &str,
+    path_and_query: &str,
+    profile: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let ticket = state
+        .config
+        .gateway
+        .mint_ticket("native-http", profile, None)
+        .await?;
+    let origin = Url::parse(api_origin).map_err(|e| e.to_string())?;
+    let gw_host = format!(
+        "{}:{}",
+        origin.host_str().unwrap_or("127.0.0.1"),
+        origin.port_or_known_default().unwrap_or(80)
+    );
+    let url = format!("{}{}", api_origin, path_and_query);
+    let resp = state
+        .http_client
+        .get(&url)
+        .header("host", &gw_host)
+        .header("x-hermes-gateway-ticket", &ticket)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("{}: {}", status.as_u16(), text));
+    }
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+async fn list_gateway_profiles(state: &ProxyState, api_origin: &str) -> Vec<String> {
+    let fallback = vec!["default".to_string()];
+    let Ok(val) = fetch_gateway_json(state, api_origin, "/api/profiles", None).await else {
+        return fallback;
+    };
+    let arr = val
+        .get("profiles")
+        .and_then(|v| v.as_array())
+        .or_else(|| val.as_array());
+    let Some(items) = arr else {
+        return fallback;
+    };
+    let names: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(ToString::to_string))
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.is_empty() {
+        fallback
+    } else {
+        names
+    }
+}
+
+async fn handle_all_profiles_sidebar(
+    state: Arc<ProxyState>,
+    api_origin: &str,
+    query: Option<&str>,
+) -> Response {
+    let profiles = list_gateway_profiles(&state, api_origin).await;
+    let recents_limit = parse_limit(query, "recents_limit", 20);
+    let cron_limit = parse_limit(query, "cron_limit", 50);
+    let messaging_limit = parse_limit(query, "messaging_limit", 100);
+    let has_profile_param = query_param(query, "profile").is_some();
+
+    let mut reads = Vec::with_capacity(profiles.len());
+    for profile in profiles {
+        let qs = if has_profile_param {
+            rewrite_query_params(query, &[("recents_profile", &profile), ("profile", &profile)])
+        } else {
+            rewrite_query_params(query, &[("recents_profile", &profile)])
+        };
+        let path_and_query = format!("/api/profiles/sessions/sidebar?{}", qs);
+        let res = fetch_gateway_json(&state, api_origin, &path_and_query, Some(&profile)).await;
+        reads.push((profile, res));
+    }
+
+    json_ok(merge_sidebar_responses(
+        reads,
+        recents_limit,
+        cron_limit,
+        messaging_limit,
+    ))
+}
+
+async fn handle_all_profiles_sessions(
+    state: Arc<ProxyState>,
+    api_origin: &str,
+    query: Option<&str>,
+) -> Response {
+    let profiles = list_gateway_profiles(&state, api_origin).await;
+    let limit = parse_limit(query, "limit", 50);
+    let offset = query_param(query, "offset")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let mut profile_totals = serde_json::Map::new();
+    let mut total: u64 = 0;
+    let mut errors: Vec<serde_json::Value> = Vec::new();
+    let mut storage = serde_json::Map::new();
+
+    for profile in profiles {
+        let qs = rewrite_query_params(query, &[("profile", &profile)]);
+        let path_and_query = format!("/api/profiles/sessions?{}", qs);
+        match fetch_gateway_json(&state, api_origin, &path_and_query, Some(&profile)).await {
+            Err(err) => {
+                errors.push(serde_json::json!({ "profile": profile, "error": err }));
+            }
+            Ok(data) => {
+                if let Some(obj) = data.get("storage").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        storage.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(arr) = data.get("sessions").and_then(|v| v.as_array()) {
+                    let count = data
+                        .get("total")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(arr.len() as u64);
+                    total += count;
+                    profile_totals.insert(profile, serde_json::Value::from(count));
+                    rows.extend(arr.iter().cloned());
+                }
+            }
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        session_recency(b)
+            .partial_cmp(&session_recency(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let window: Vec<serde_json::Value> = rows.into_iter().skip(offset).take(limit).collect();
+
+    json_ok(serde_json::json!({
+        "sessions": window,
+        "total": total,
+        "profile_totals": profile_totals,
+        "limit": limit,
+        "offset": offset,
+        "errors": errors,
+        "storage": storage,
+    }))
+}
+
+async fn handle_all_profiles_cron_jobs(
+    state: Arc<ProxyState>,
+    api_origin: &str,
+    query: Option<&str>,
+) -> Response {
+    let profiles = list_gateway_profiles(&state, api_origin).await;
+    let mut jobs: Vec<serde_json::Value> = Vec::new();
+
+    for profile in profiles {
+        let qs = rewrite_query_params(query, &[("profile", &profile)]);
+        let path_and_query = format!("/api/cron/jobs?{}", qs);
+        if let Ok(data) = fetch_gateway_json(&state, api_origin, &path_and_query, Some(&profile)).await {
+            if let Some(arr) = data.get("jobs").and_then(|v| v.as_array()) {
+                jobs.extend(arr.iter().cloned());
+            } else if let Some(arr) = data.as_array() {
+                jobs.extend(arr.iter().cloned());
+            }
+        }
+    }
+
+    json_ok(serde_json::Value::Array(jobs))
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchSocketTicketBody {
+    sockets: Option<Vec<String>>,
+    socket: Option<String>,
+    count: Option<usize>,
+}
+
+async fn handle_socket_ticket(
+    State(state): State<Arc<ProxyState>>,
+    Query(params): Query<HashMap<String, String>>,
+    body: Body,
+) -> Response {
+    let default_socket = params.get("socket").map(String::as_str).unwrap_or("gateway");
+    let profile = params.get("profile").map(String::as_str);
+
+    let raw = match to_bytes(body, MAX_BATCH_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Batch ticket body too large");
+        }
+    };
+
+    if !raw.is_empty() {
+        let parsed: serde_json::Value = match serde_json::from_slice(&raw) {
+            Ok(v) => v,
+            Err(_) => return json_error(StatusCode::BAD_REQUEST, "Batch ticket body is not JSON"),
+        };
+        if let Some(obj) = parsed.as_object() {
+            if !obj.is_empty() {
+                let batch: BatchSocketTicketBody = match serde_json::from_value(parsed) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        return json_error(StatusCode::BAD_REQUEST, "Invalid batch ticket body");
+                    }
+                };
+                let names: Vec<String> = if let Some(count) = batch.count {
+                    if batch.sockets.is_some() || count == 0 {
+                        return json_error(StatusCode::BAD_REQUEST, "Invalid batch count");
+                    }
+                    if count > MAX_BATCH_TICKETS {
+                        return json_error(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            "Too many tickets requested",
+                        );
+                    }
+                    let target = batch
+                        .socket
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_socket);
+                    vec![target.to_string(); count]
+                } else if let Some(sockets) = batch.sockets {
+                    if sockets.is_empty() {
+                        return json_error(StatusCode::BAD_REQUEST, "Empty sockets list");
+                    }
+                    if sockets.len() > MAX_BATCH_TICKETS {
+                        return json_error(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            "Too many tickets requested",
+                        );
+                    }
+                    sockets
+                } else {
+                    return json_error(StatusCode::BAD_REQUEST, "Invalid batch ticket payload");
+                };
+
+                let mut tickets = Vec::with_capacity(names.len());
+                for name in names {
+                    let Some((purpose, scope)) = socket_ticket_target(&name) else {
+                        return json_error(StatusCode::BAD_REQUEST, "Unknown socket");
+                    };
+                    let target_profile = if name == "gateway" || name.is_empty() {
+                        profile
+                    } else {
+                        None
+                    };
+                    match state
+                        .config
+                        .gateway
+                        .mint_ticket(purpose, target_profile, scope)
+                        .await
+                    {
+                        Ok(ticket) => {
+                            tickets.push(serde_json::json!({
+                                "socket": name,
+                                "ticket": ticket,
+                                "ttl_seconds": TICKET_TTL_SECONDS,
+                            }));
+                        }
+                        Err(e) => {
+                            return json_error(StatusCode::BAD_GATEWAY, &e);
+                        }
+                    }
+                }
+                return json_ok(serde_json::json!({
+                    "tickets": tickets,
+                    "ttl_seconds": TICKET_TTL_SECONDS,
+                }));
+            }
+        }
+    }
+
+    let Some((purpose, scope)) = socket_ticket_target(default_socket) else {
+        return json_error(StatusCode::BAD_REQUEST, "Unknown socket");
+    };
+    let target_profile = if default_socket == "gateway" || default_socket.is_empty() || default_socket == "plugin" {
+        profile
+    } else {
+        None
+    };
+
+    match state
+        .config
+        .gateway
+        .mint_ticket(purpose, target_profile, scope)
+        .await
+    {
+        Ok(ticket) => json_ok(serde_json::json!({
+            "ticket": ticket,
+            "ttl_seconds": TICKET_TTL_SECONDS,
+        })),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e),
+    }
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    headers
+        .get("upgrade")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false)
+}
+
+async fn handle_api(State(state): State<Arc<ProxyState>>, req: Request) -> Response {
+    if is_websocket_upgrade(req.headers()) {
+        let (mut parts, body) = req.into_parts();
+        if let Ok(ws_upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+            let req = Request::from_parts(parts, body);
+            return handle_api_ws(state, ws_upgrade, req).await;
+        }
+        let req = Request::from_parts(parts, body);
+        return handle_api_http(state, req).await;
+    }
+    handle_api_http(state, req).await
+}
+
+async fn handle_api_http(state: Arc<ProxyState>, req: Request) -> Response {
+    let endpoint = match state.config.gateway.ensure().await {
+        Ok(ep) => ep,
+        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
+    };
+
+    let method = req.method().clone();
+    let uri = req.uri().clone();
+    let path = uri.path().to_string();
+    let query = uri.query().map(ToString::to_string);
+
+    if is_all_profiles_sidebar(&path, query.as_deref(), &method) {
+        return handle_all_profiles_sidebar(state, &endpoint.api_origin, query.as_deref()).await;
+    }
+    if is_all_profiles_sessions(&path, query.as_deref(), &method) {
+        return handle_all_profiles_sessions(state, &endpoint.api_origin, query.as_deref()).await;
+    }
+    if is_all_profiles_cron_jobs(&path, query.as_deref(), &method) {
+        return handle_all_profiles_cron_jobs(state, &endpoint.api_origin, query.as_deref()).await;
+    }
+
+    let req_headers = req.headers().clone();
+
+    let body_bytes = match to_bytes(req.into_body(), MAX_API_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+
+    let body_profile = if !body_bytes.is_empty()
+        && req_headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.contains("application/json"))
+            .unwrap_or(false)
+    {
+        serde_json::from_slice::<serde_json::Value>(&body_bytes)
+            .ok()
+            .and_then(|v| {
+                v.get("profile")
+                    .and_then(|p| p.as_str())
+                    .map(ToString::to_string)
+            })
+    } else {
+        None
+    };
+
+    let purpose = native_grant_purpose(&path, &method);
+    let profile = scoped_profile_from_request(
+        &path,
+        query.as_deref(),
+        &method,
+        body_profile.as_deref(),
+    );
+
+    let ticket = match state
+        .config
+        .gateway
+        .mint_ticket(purpose, profile.as_deref(), None)
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
+    };
+
+    let origin = match Url::parse(&endpoint.api_origin) {
+        Ok(u) => u,
+        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+    };
+    let gw_host = format!(
+        "{}:{}",
+        origin.host_str().unwrap_or("127.0.0.1"),
+        origin.port_or_known_default().unwrap_or(80)
+    );
+    let target_url = match &query {
+        Some(q) => format!("{}{}?{}", endpoint.api_origin, path, q),
+        None => format!("{}{}", endpoint.api_origin, path),
+    };
+
+    let reqwest_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
+        Ok(m) => m,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    };
+
+    let mut upstream = state.http_client.request(reqwest_method, &target_url);
+    for (name, value) in &req_headers {
+        if should_strip_request_header(name.as_str()) {
+            continue;
+        }
+        if let Ok(rn) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()) {
+            if let Ok(rv) = reqwest::header::HeaderValue::from_bytes(value.as_bytes()) {
+                upstream = upstream.header(rn, rv);
+            }
+        }
+    }
+    upstream = upstream.header("host", &gw_host);
+    upstream = upstream.header("x-hermes-gateway-ticket", &ticket);
+    if !body_bytes.is_empty() {
+        upstream = upstream.body(body_bytes);
+    }
+
+    let resp = match upstream.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            state.config.gateway.invalidate().await;
+            return json_error(StatusCode::BAD_GATEWAY, &format!("gateway request failed: {}", e));
+        }
+    };
+
+    stream_reqwest_response(resp)
+}
+
+async fn handle_api_ws(
+    state: Arc<ProxyState>,
+    ws_upgrade: WebSocketUpgrade,
+    req: Request,
+) -> Response {
+    let endpoint = match state.config.gateway.ensure().await {
+        Ok(ep) => ep,
+        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
+    };
+
+    let path = req.uri().path().to_string();
+    let mut query_pairs: Vec<(String, String)> = req
+        .uri()
+        .query()
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut subprotocols: Vec<String> = req
+        .headers()
+        .get_all("sec-websocket-protocol")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    let is_audio = path == "/api/audio/speak-stream" || path == "/api/audio/transcribe-stream";
+    if is_audio
+        && !subprotocols
+            .iter()
+            .any(|p| p.starts_with("hermes-gateway-ticket."))
+    {
+        if let Some(pos) = query_pairs.iter().position(|(k, _)| k == "ticket") {
+            let (_, ticket) = query_pairs.remove(pos);
+            if !subprotocols.iter().any(|p| p == "hermes-gateway-v1") {
+                subprotocols.push("hermes-gateway-v1".to_string());
+            }
+            subprotocols.push(format!("hermes-gateway-ticket.{}", ticket));
+        }
+    }
+
+    let mut extra_ticket_header: Option<String> = None;
+    if path.starts_with("/api/plugins/") {
+        let profile = query_pairs
+            .iter()
+            .find(|(k, _)| k == "profile")
+            .map(|(_, v)| v.as_str());
+        match state
+            .config
+            .gateway
+            .mint_ticket("native-http", profile, None)
+            .await
+        {
+            Ok(t) => extra_ticket_header = Some(t),
+            Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
+        }
+    }
+
+    let ws_origin = endpoint
+        .api_origin
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+
+    let encoded_query = if query_pairs.is_empty() {
+        String::new()
+    } else {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in &query_pairs {
+            ser.append_pair(k, v);
+        }
+        format!("?{}", ser.finish())
+    };
+    let upstream_url = format!("{}{}{}", ws_origin, path, encoded_query);
+
+    let gw_host = Url::parse(&endpoint.api_origin)
+        .ok()
+        .map(|u| {
+            format!(
+                "{}:{}",
+                u.host_str().unwrap_or("127.0.0.1"),
+                u.port_or_known_default().unwrap_or(80)
+            )
+        })
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+
+    let mut client_req = match upstream_url.into_client_request() {
+        Ok(r) => r,
+        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+    };
+    if let Ok(hv) = gw_host.parse() {
+        client_req.headers_mut().insert("host", hv);
+    }
+    if !subprotocols.is_empty() {
+        if let Ok(hv) = subprotocols.join(", ").parse() {
+            client_req
+                .headers_mut()
+                .insert("sec-websocket-protocol", hv);
+        }
+    }
+    if let Some(ticket) = extra_ticket_header {
+        if let Ok(hv) = ticket.parse() {
+            client_req
+                .headers_mut()
+                .insert("x-hermes-gateway-ticket", hv);
+        }
+    }
+
+    let (upstream_ws, upstream_resp) = match tokio_tungstenite::connect_async(client_req).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                &format!("gateway websocket connect failed: {}", e),
+            );
+        }
+    };
+
+    let selected_proto = upstream_resp
+        .headers()
+        .get("sec-websocket-protocol")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+
+    let ws_upgrade = if let Some(proto) = selected_proto {
+        ws_upgrade.protocols([proto])
+    } else {
+        ws_upgrade
+    };
+
+    ws_upgrade.on_upgrade(move |client_ws| bridge_websockets(client_ws, upstream_ws))
+}
+
+async fn handle_frontend(State(state): State<Arc<ProxyState>>, req: Request) -> Response {
+    if let Some(dev_url) = state.config.dev_url.clone() {
+        if is_websocket_upgrade(req.headers()) {
+            let (mut parts, body) = req.into_parts();
+            if let Ok(ws_upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+                let req = Request::from_parts(parts, body);
+                return handle_dev_ws(dev_url, ws_upgrade, req).await;
+            }
+            let req = Request::from_parts(parts, body);
+            return handle_dev_http(state, dev_url, req).await;
+        }
+        return handle_dev_http(state, dev_url, req).await;
+    }
+
+    handle_static(state, req).await
+}
+
+async fn handle_dev_ws(
+    dev_url: String,
+    ws_upgrade: WebSocketUpgrade,
+    req: Request,
+) -> Response {
+    let ws_base = dev_url
+        .trim_end_matches('/')
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let target = format!("{}{}", ws_base, path_and_query);
+
+    let mut client_req = match target.into_client_request() {
+        Ok(r) => r,
+        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+    };
+
+    if let Some(proto_hdr) = req.headers().get("sec-websocket-protocol") {
+        if let Ok(s) = proto_hdr.to_str() {
+            if let Ok(hv) = s.parse() {
+                client_req
+                    .headers_mut()
+                    .insert("sec-websocket-protocol", hv);
+            }
+        }
+    }
+
+    let (upstream_ws, upstream_resp) = match tokio_tungstenite::connect_async(client_req).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                &format!("dev websocket connect failed: {}", e),
+            );
+        }
+    };
+
+    let selected_proto = upstream_resp
+        .headers()
+        .get("sec-websocket-protocol")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+
+    let ws_upgrade = if let Some(proto) = selected_proto {
+        ws_upgrade.protocols([proto])
+    } else {
+        ws_upgrade
+    };
+
+    ws_upgrade.on_upgrade(move |client_ws| bridge_websockets(client_ws, upstream_ws))
+}
+
+async fn handle_dev_http(state: Arc<ProxyState>, dev_url: String, req: Request) -> Response {
+    let base = dev_url.trim_end_matches('/');
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let target_url = format!("{}{}", base, path_and_query);
+
+    let method = match reqwest::Method::from_bytes(req.method().as_str().as_bytes()) {
+        Ok(m) => m,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    };
+
+    let req_headers = req.headers().clone();
+    let body_bytes = match to_bytes(req.into_body(), MAX_API_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+
+    let mut upstream = state.http_client.request(method, &target_url);
+    for (name, value) in &req_headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "connection" | "content-length" | "transfer-encoding" | "accept-encoding"
+        ) {
+            continue;
+        }
+        if let Ok(rn) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()) {
+            if let Ok(rv) = reqwest::header::HeaderValue::from_bytes(value.as_bytes()) {
+                upstream = upstream.header(rn, rv);
+            }
+        }
+    }
+    if !body_bytes.is_empty() {
+        upstream = upstream.body(body_bytes);
+    }
+
+    let resp = match upstream.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                &format!("dev server request failed: {}", e),
+            );
+        }
+    };
+
+    let is_html = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().contains("text/html"))
+        .unwrap_or(false);
+
+    if is_html {
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+        let text = match resp.text().await {
+            Ok(t) => t,
+            Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
+        };
+        let injected = inject_bootstrap_html(&text, &state.config.session_token);
+        let builder = Response::builder()
+            .status(status)
+            .header(CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(CACHE_CONTROL, "no-store");
+        return builder
+            .body(Body::from(injected))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    stream_reqwest_response(resp)
+}
+
+async fn handle_static(state: Arc<ProxyState>, req: Request) -> Response {
+    let Some(root) = state.config.static_dir.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Frontend static directory not found. Build dist-webapp or set HERMESBOT_DEV_URL.",
+        )
+            .into_response();
+    };
+
+    let req_path = req.uri().path();
+    let rel = sanitize_static_path(req_path);
+    let candidate = root.join(&rel);
+
+    if !rel.as_os_str().is_empty() && rel != Path::new("index.html") && candidate.is_file() {
+        match tokio::fs::read(&candidate).await {
+            Ok(bytes) => {
+                let mime = mime_guess::from_path(&candidate)
+                    .first_or_octet_stream()
+                    .to_string();
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, mime)
+                    .body(Body::from(bytes))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    let index_path = root.join("index.html");
+    match tokio::fs::read_to_string(&index_path).await {
+        Ok(html) => {
+            let injected = inject_bootstrap_html(&html, &state.config.session_token);
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                .header(CACHE_CONTROL, "no-store")
+                .body(Body::from(injected))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            "index.html not found in static directory",
+        )
+            .into_response(),
+    }
+}
+
+fn sanitize_static_path(path: &str) -> PathBuf {
+    let trimmed = path.trim_start_matches('/');
+    let mut clean = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        if let Component::Normal(seg) = comp {
+            clean.push(seg);
+        }
+    }
+    clean
+}
+
+fn should_strip_request_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "host"
+            | "origin"
+            | "connection"
+            | "content-length"
+            | "transfer-encoding"
+            | "x-hermes-session-token"
+            | "x-hermes-gateway-ticket"
+    ) || lower.starts_with("x-forwarded-")
+}
+
+fn stream_reqwest_response(resp: reqwest::Response) -> Response {
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut headers = HeaderMap::new();
+    for (name, value) in resp.headers() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "connection" | "transfer-encoding" | "keep-alive" | "upgrade"
+        ) {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            headers.append(hn, hv);
+        }
+    }
+
+    let body = Body::from_stream(resp.bytes_stream());
+    let mut out = Response::new(body);
+    *out.status_mut() = status;
+    *out.headers_mut() = headers;
+    out
+}
+
+async fn bridge_websockets(
+    client_ws: WebSocket,
+    upstream_ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) {
+    let (mut client_tx, mut client_rx) = client_ws.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream_ws.split();
+
+    let c_to_u = async {
+        while let Some(Ok(msg)) = client_rx.next().await {
+            let mapped = match msg {
+                AxumWsMessage::Text(t) => TungWsMessage::Text(t.to_string().into()),
+                AxumWsMessage::Binary(b) => TungWsMessage::Binary(b),
+                AxumWsMessage::Ping(p) => TungWsMessage::Ping(p),
+                AxumWsMessage::Pong(p) => TungWsMessage::Pong(p),
+                AxumWsMessage::Close(_) => {
+                    let _ = upstream_tx.send(TungWsMessage::Close(None)).await;
+                    break;
+                }
+            };
+            if upstream_tx.send(mapped).await.is_err() {
+                break;
+            }
+        }
+    };
+
+    let u_to_c = async {
+        while let Some(Ok(msg)) = upstream_rx.next().await {
+            let mapped = match msg {
+                TungWsMessage::Text(t) => AxumWsMessage::Text(t.to_string().into()),
+                TungWsMessage::Binary(b) => AxumWsMessage::Binary(b),
+                TungWsMessage::Ping(p) => AxumWsMessage::Ping(p),
+                TungWsMessage::Pong(p) => AxumWsMessage::Pong(p),
+                TungWsMessage::Close(_) => {
+                    let _ = client_tx.send(AxumWsMessage::Close(None)).await;
+                    break;
+                }
+                TungWsMessage::Frame(_) => continue,
+            };
+            if client_tx.send(mapped).await.is_err() {
+                break;
+            }
+        }
+    };
+
+    tokio::select! {
+        _ = c_to_u => {}
+        _ = u_to_c => {}
+    }
+}
+
+fn json_ok(value: serde_json::Value) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/json")
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(value.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn json_error(status: StatusCode, detail: &str) -> Response {
+    let payload = serde_json::json!({ "detail": detail });
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "application/json")
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(payload.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inject_bootstrap_html() {
+        let html = "<!doctype html><html><head><meta charset=\"utf-8\"><script type=\"module\" src=\"/app.js\"></script></head><body></body></html>";
+        let out = inject_bootstrap_html(html, "tok-123");
+        let script_idx = out.find("window.__HERMES_UI_SURFACE__=\"webapp\"").unwrap();
+        let module_idx = out.find("<script type=\"module\"").unwrap();
+        assert!(script_idx < module_idx);
+        assert!(out.contains("window.__HERMES_BASE_PATH__=\"\""));
+        assert!(out.contains("window.__HERMES_AUTH_REQUIRED__=false"));
+        assert!(out.contains("window.__HERMES_DASHBOARD_PROFILE__=\"default\""));
+        assert!(out.contains("window.__HERMESBOT_FRAMELESS__=true"));
+        assert!(out.contains("window.__HERMESBOT_WINDOW__="));
+        assert!(out.contains("data-tauri-drag-region"));
+        assert!(out.contains("hermes.webapp.session.v1:"));
+        assert!(out.contains("\"tok-123\""));
+    }
+
+    #[test]
+    fn test_socket_ticket_purpose_mapping() {
+        assert_eq!(socket_ticket_target(""), Some(("interactive", Some("host"))));
+        assert_eq!(
+            socket_ticket_target("gateway"),
+            Some(("interactive", Some("host")))
+        );
+        assert_eq!(
+            socket_ticket_target("speak-stream"),
+            Some(("interactive", None))
+        );
+        assert_eq!(
+            socket_ticket_target("transcribe-stream"),
+            Some(("interactive", None))
+        );
+        assert_eq!(
+            socket_ticket_target("host-terminal"),
+            Some(("interactive", None))
+        );
+        assert_eq!(socket_ticket_target("plugin"), Some(("native-http", None)));
+        assert_eq!(socket_ticket_target("unknown"), None);
+    }
+
+    #[test]
+    fn test_native_grant_purpose() {
+        assert_eq!(
+            native_grant_purpose("/api/profiles", &Method::POST),
+            "native-profile-create"
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles", &Method::GET),
+            "native-http"
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/work", &Method::PATCH),
+            "native-profile-registry"
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/work", &Method::DELETE),
+            "native-profile-registry"
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/work/config", &Method::PATCH),
+            "native-http"
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/sessions", &Method::DELETE),
+            "native-http"
+        );
+    }
+
+    #[test]
+    fn test_scoped_profile_handles_recents_profile_all() {
+        assert!(is_all_profiles_sidebar(
+            "/api/profiles/sessions/sidebar",
+            Some("recents_profile=all&recents_limit=20&profile=default"),
+            &Method::GET
+        ));
+        assert!(!is_all_profiles_sidebar(
+            "/api/profiles/sessions/sidebar",
+            Some("recents_profile=work&profile=work"),
+            &Method::GET
+        ));
+        assert_eq!(
+            scoped_profile_from_request(
+                "/api/profiles/sessions/sidebar",
+                Some("recents_profile=all&profile=default"),
+                &Method::GET,
+                None
+            ),
+            Some("default".to_string())
+        );
+        assert_eq!(
+            scoped_profile_from_request(
+                "/api/profiles/sessions/sidebar",
+                Some("recents_profile=work&profile=default"),
+                &Method::GET,
+                None
+            ),
+            Some("work".to_string())
+        );
+    }
+
+    #[test]
+    fn test_merge_sidebar_responses() {
+        let merged = merge_sidebar_responses(
+            vec![
+                (
+                    "default".to_string(),
+                    Ok(serde_json::json!({
+                        "recents": { "sessions": [{ "id": "d1", "last_active": 100.0 }] },
+                        "cron": { "sessions": [{ "id": "dc", "last_active": 50.0 }] },
+                        "messaging": { "sessions": [{ "id": "dm", "last_active": 80.0 }], "total": 1 }
+                    })),
+                ),
+                (
+                    "work".to_string(),
+                    Ok(serde_json::json!({
+                        "recents": { "sessions": [{ "id": "w1", "last_active": 200.0 }] },
+                        "cron": { "sessions": [] },
+                        "messaging": { "sessions": [{ "id": "wm", "last_active": 90.0 }], "total": 2 }
+                    })),
+                ),
+            ],
+            20,
+            50,
+            100,
+        );
+        assert_eq!(merged["recents"]["sessions"][0]["id"], "w1");
+        assert_eq!(merged["recents"]["sessions"][1]["id"], "d1");
+        assert_eq!(merged["cron"]["sessions"][0]["id"], "dc");
+        assert_eq!(merged["messaging"]["sessions"][0]["id"], "wm");
+        assert_eq!(merged["messaging"]["total"], 3);
+    }
+
+    #[test]
+    fn test_all_profiles_cron_jobs_detection() {
+        assert!(is_all_profiles_cron_jobs("/api/cron/jobs", None, &Method::GET));
+        assert!(is_all_profiles_cron_jobs(
+            "/api/cron/jobs",
+            Some("profile=all"),
+            &Method::GET
+        ));
+        assert!(!is_all_profiles_cron_jobs(
+            "/api/cron/jobs",
+            Some("profile=default"),
+            &Method::GET
+        ));
+        assert!(!is_all_profiles_cron_jobs("/api/cron/jobs", None, &Method::POST));
+    }
+}

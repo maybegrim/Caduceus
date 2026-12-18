@@ -1,0 +1,95 @@
+@keyframes hb-avatar-attention {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--ds-warning, var(--ui-accent)) 60%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ds-warning, var(--ui-accent)) 90%, transparent);
+  }
+}
+
+@keyframes hb-wave-dot-pulse {
+  0%,
+  65%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.88);
+  }
+  32% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.hb-wf-avatar[data-bot-activity='needs-input'] .hb-wf-avatar-frame {
+  animation: hb-avatar-attention 1.8s ease-in-out infinite;
+}
+
+.hb-wf-wave-pill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  padding: 3px 5px;
+  border-radius: 9999px;
+  background: var(--portal-surface-elevated, var(--ui-bg-primary));
+  box-shadow: 0 0 0 1px var(--portal-stroke-hairline, var(--ui-stroke-tertiary));
+  pointer-events: none;
+}
+
+.hb-wf-wave-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--portal-text-primary, var(--ui-text-primary));
+  animation: hb-wave-dot-pulse 1.2s ease-in-out infinite;
+}
+
+.hb-wf-wave-dot:nth-child(2) {
+  animation-delay: 180ms;
+}
+
+.hb-wf-wave-dot:nth-child(3) {
+  animation-delay: 360ms;
+}
+
+.hb-wf-status-pill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2.5px 4px;
+  border-radius: 9999px;
+  background: var(--portal-surface-elevated, var(--ui-bg-primary));
+  box-shadow: 0 0 0 1px var(--portal-stroke-hairline, var(--ui-stroke-tertiary));
+  pointer-events: none;
+}
+
+.hb-wf-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+}
+
+.hb-wf-status-dot[data-tone='needs-input'] {
+  background: var(--ds-warning, var(--ui-accent));
+}
+
+.hb-wf-status-dot[data-tone='unread'] {
+  background: var(--ui-accent);
+}
+
+.hb-wf-status-dot[data-tone='error'] {
+  background: var(--destructive, var(--ui-accent));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-wf-avatar[data-bot-activity='needs-input'] .hb-wf-avatar-frame,
+  .hb-wf-wave-dot {
+    animation: none;
+  }
+}
