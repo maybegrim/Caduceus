@@ -51,24 +51,32 @@ fn resolve_static_dir() -> Option<PathBuf> {
         }
     }
 
-    let mut candidates = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("apps/desktop/dist-webapp"));
-        candidates.push(cwd.join("../desktop/dist-webapp"));
-        candidates.push(cwd.join("dist-webapp"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("dist-webapp"));
-            candidates.push(exe_dir.join("../desktop/dist-webapp"));
-            candidates.push(exe_dir.join("../../desktop/dist-webapp"));
-            candidates.push(exe_dir.join("../../../desktop/dist-webapp"));
+    #[cfg(debug_assertions)]
+    {
+        let mut candidates = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("apps/desktop/dist-webapp"));
+            candidates.push(cwd.join("../desktop/dist-webapp"));
+            candidates.push(cwd.join("dist-webapp"));
         }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                candidates.push(exe_dir.join("dist-webapp"));
+                candidates.push(exe_dir.join("../desktop/dist-webapp"));
+                candidates.push(exe_dir.join("../../desktop/dist-webapp"));
+                candidates.push(exe_dir.join("../../../desktop/dist-webapp"));
+            }
+        }
+
+        return candidates
+            .into_iter()
+            .find(|dir| dir.join("index.html").is_file());
     }
 
-    candidates
-        .into_iter()
-        .find(|dir| dir.join("index.html").is_file())
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
 pub fn run() {
@@ -80,42 +88,42 @@ pub fn run() {
     let static_dir = resolve_static_dir();
     let session_token = uuid::Uuid::new_v4().to_string();
     let app_slot: Arc<OnceLock<tauri::AppHandle>> = Arc::new(OnceLock::new());
-    let app_slot_setup = app_slot.clone();
     let updater = Arc::new(CaduceusUpdater::new());
-    let updater_setup = updater.clone();
-
-    let proxy_port = tauri::async_runtime::block_on(async {
-        let _ = gateway.ensure().await;
-        let config = ProxyConfig {
-            gateway: gateway.clone(),
-            dev_url,
-            static_dir,
-            session_token,
-            app_handle: Some(app_slot),
-            updater: Some(updater),
-        };
-        let (port, _handle) = start_proxy_stable(config)
-            .await
-            .expect("failed to start Caduceus loopback proxy");
-        port
-    });
-
-    let app_origin = format!("http://127.0.0.1:{}", proxy_port);
-    let app_url: Url = format!("{}/", app_origin)
-        .parse()
-        .expect("valid loopback url");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
-            let _ = app_slot_setup.set(app.handle().clone());
+            let _ = app_slot.set(app.handle().clone());
+
+            let proxy_port = tauri::async_runtime::block_on(async {
+                let _ = gateway.ensure().await;
+                let config = ProxyConfig {
+                    gateway: gateway.clone(),
+                    dev_url,
+                    static_dir,
+                    session_token,
+                    app_handle: Some(app_slot.clone()),
+                    updater: Some(updater.clone()),
+                };
+                let (port, _handle) = start_proxy_stable(config)
+                    .await
+                    .expect("failed to start Caduceus loopback proxy");
+                port
+            });
+
+            let app_origin = format!("http://127.0.0.1:{}", proxy_port);
+            let app_url: Url = format!("{}/", app_origin)
+                .parse()
+                .expect("valid loopback url");
+
             let bg_app = app.handle().clone();
-            let bg_updater = updater_setup.clone();
+            let bg_updater = updater.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 let _ = bg_updater.check(&bg_app).await;
             });
+
             let allowed_origin = app_origin.clone();
             let app_handle_nav = app.handle().clone();
 

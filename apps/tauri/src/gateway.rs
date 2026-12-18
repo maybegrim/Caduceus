@@ -92,12 +92,19 @@ impl GatewayClient {
     }
 
     async fn discover_gateway(&self) -> Result<GatewayEndpoint, String> {
-        let bin = self.hermes_bin.as_deref().unwrap_or("hermes");
-        let mut cmd = Command::new(bin);
+        let bin = self.resolve_hermes_binary();
+        let mut cmd = Command::new(&bin);
         cmd.args(["gateway", "ensure", "--json"]);
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
+        #[cfg(unix)]
+        if let Some(augmented) = augmented_unix_path(
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        ) {
+            cmd.env("PATH", augmented);
+        }
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -109,6 +116,27 @@ impl GatewayClient {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         parse_gateway_ensure_output(output.status.code().unwrap_or(7), &stdout, &stderr)
+    }
+
+    fn resolve_hermes_binary(&self) -> String {
+        if let Some(explicit) = &self.hermes_bin {
+            return explicit.clone();
+        }
+        let path_env = std::env::var_os("PATH");
+        let home_env = std::env::var_os("HOME");
+        let userprofile_env = std::env::var_os("USERPROFILE");
+        let localappdata_env = std::env::var_os("LOCALAPPDATA");
+        for candidate in hermes_binary_candidates(
+            path_env.as_deref(),
+            home_env.as_deref(),
+            userprofile_env.as_deref(),
+            localappdata_env.as_deref(),
+        ) {
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+        "hermes".to_string()
     }
 
     pub async fn mint_ticket(
@@ -133,6 +161,81 @@ impl Default for GatewayClient {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub fn hermes_binary_candidates(
+    path_env: Option<&std::ffi::OsStr>,
+    home_env: Option<&std::ffi::OsStr>,
+    userprofile_env: Option<&std::ffi::OsStr>,
+    localappdata_env: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    let exe_name = "hermes.exe";
+    #[cfg(not(windows))]
+    let exe_name = "hermes";
+
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            if !dir.as_os_str().is_empty() {
+                out.push(dir.join(exe_name));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let _ = (userprofile_env, localappdata_env);
+        if let Some(home) = home_env.map(PathBuf::from) {
+            out.push(home.join(".local/bin/hermes"));
+            out.push(home.join(".hermes/bin/hermes"));
+        }
+        out.push(PathBuf::from("/opt/homebrew/bin/hermes"));
+        out.push(PathBuf::from("/usr/local/bin/hermes"));
+        if let Some(home) = home_env.map(PathBuf::from) {
+            out.push(home.join(".cargo/bin/hermes"));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = home_env;
+        if let Some(local) = localappdata_env.map(PathBuf::from) {
+            out.push(local.join(r"Microsoft\WindowsApps\hermes.exe"));
+        }
+        if let Some(profile) = userprofile_env.map(PathBuf::from) {
+            out.push(profile.join(r".local\bin\hermes.exe"));
+        }
+        if let Some(local) = localappdata_env.map(PathBuf::from) {
+            out.push(local.join(r"hermes\bin\hermes.exe"));
+        }
+    }
+
+    out
+}
+
+#[cfg(unix)]
+fn augmented_unix_path(
+    path_env: Option<&std::ffi::OsStr>,
+    home_env: Option<&std::ffi::OsStr>,
+) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home_env.map(PathBuf::from) {
+        dirs.push(home.join(".local/bin"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+
+    let existing: Vec<PathBuf> = path_env
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let mut merged: Vec<PathBuf> = Vec::new();
+    for d in dirs.into_iter().chain(existing.into_iter()) {
+        if !d.as_os_str().is_empty() && !merged.contains(&d) {
+            merged.push(d);
+        }
+    }
+    std::env::join_paths(merged).ok()
 }
 
 fn is_retryable_control_error(err: &str) -> bool {
@@ -503,5 +606,33 @@ mod tests {
         assert!(route_profile_id(&ep, Some("../bad")).is_err());
         let routed = route_profile_id(&ep, Some("work")).unwrap();
         assert!(routed.ends_with(r"profiles\work") || routed.ends_with("profiles/work"));
+    }
+
+    #[test]
+    fn test_hermes_binary_candidates() {
+        let candidates = hermes_binary_candidates(
+            Some(std::ffi::OsStr::new("/custom/bin")),
+            Some(std::ffi::OsStr::new("/home/example")),
+            Some(std::ffi::OsStr::new(r"C:\Users\Example")),
+            Some(std::ffi::OsStr::new(r"C:\Users\Example\AppData\Local")),
+        );
+        assert!(!candidates.is_empty());
+        assert!(candidates[0].starts_with("/custom/bin"));
+        #[cfg(windows)]
+        {
+            assert!(candidates
+                .iter()
+                .any(|p| p.ends_with(r"Microsoft\WindowsApps\hermes.exe")));
+            assert!(candidates.iter().any(|p| p.ends_with(r"hermes\bin\hermes.exe")));
+        }
+        #[cfg(unix)]
+        {
+            assert!(candidates
+                .iter()
+                .any(|p| p == Path::new("/home/example/.local/bin/hermes")));
+            assert!(candidates
+                .iter()
+                .any(|p| p == Path::new("/opt/homebrew/bin/hermes")));
+        }
     }
 }

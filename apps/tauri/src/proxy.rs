@@ -1210,8 +1210,108 @@ async fn handle_dev_http(state: Arc<ProxyState>, dev_url: String, req: Request) 
     stream_reqwest_response(resp)
 }
 
+fn embedded_asset_key(rel: &Path) -> String {
+    rel.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn is_missing_static_asset(asset_key: &str) -> bool {
+    if asset_key.starts_with("assets/") {
+        return true;
+    }
+    let Some(ext) = Path::new(asset_key)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    matches!(
+        ext.as_str(),
+        "js" | "mjs"
+            | "css"
+            | "map"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "svg"
+            | "webp"
+            | "ico"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "wasm"
+            | "json"
+            | "mp3"
+            | "wav"
+            | "ogg"
+    )
+}
+
+fn looks_like_html_fallback(bytes: &[u8]) -> bool {
+    let prefix = std::str::from_utf8(&bytes[..bytes.len().min(64)])
+        .unwrap_or("")
+        .trim_start()
+        .to_ascii_lowercase();
+    prefix.starts_with("<!doctype html") || prefix.starts_with("<html")
+}
+
 async fn handle_static(state: Arc<ProxyState>, req: Request) -> Response {
-    let Some(root) = state.config.static_dir.as_ref() else {
+    let req_path = req.uri().path();
+    let rel = sanitize_static_path(req_path);
+    let asset_key = embedded_asset_key(&rel);
+
+    if let Some(root) = state.config.static_dir.as_ref() {
+        let candidate = root.join(&rel);
+
+        if !rel.as_os_str().is_empty() && rel != Path::new("index.html") {
+            if candidate.is_file() {
+                match tokio::fs::read(&candidate).await {
+                    Ok(bytes) => {
+                        let mime = mime_guess::from_path(&candidate)
+                            .first_or_octet_stream()
+                            .to_string();
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, mime)
+                            .body(Body::from(bytes))
+                            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                    }
+                    Err(_) => return StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+            if is_missing_static_asset(&asset_key) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+        }
+
+        let index_path = root.join("index.html");
+        return match tokio::fs::read_to_string(&index_path).await {
+            Ok(html) => {
+                let injected = inject_bootstrap_html(&html, &state.config.session_token);
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                    .header(CACHE_CONTROL, "no-store")
+                    .body(Body::from(injected))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+            Err(_) => (
+                StatusCode::NOT_FOUND,
+                "index.html not found in static directory",
+            )
+                .into_response(),
+        };
+    }
+
+    let Some(app) = state.config.app_handle.as_ref().and_then(|slot| slot.get()) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "Frontend static directory not found. Build dist-webapp or set HERMESBOT_DEV_URL.",
@@ -1219,29 +1319,39 @@ async fn handle_static(state: Arc<ProxyState>, req: Request) -> Response {
             .into_response();
     };
 
-    let req_path = req.uri().path();
-    let rel = sanitize_static_path(req_path);
-    let candidate = root.join(&rel);
-
-    if !rel.as_os_str().is_empty() && rel != Path::new("index.html") && candidate.is_file() {
-        match tokio::fs::read(&candidate).await {
-            Ok(bytes) => {
-                let mime = mime_guess::from_path(&candidate)
-                    .first_or_octet_stream()
-                    .to_string();
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(CONTENT_TYPE, mime)
-                    .body(Body::from(bytes))
-                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    let resolver = app.asset_resolver();
+    if !asset_key.is_empty() && asset_key != "index.html" {
+        let resolved = resolver
+            .get(asset_key.clone())
+            .or_else(|| resolver.get(format!("/{}", asset_key)));
+        if let Some(asset) = resolved {
+            if is_missing_static_asset(&asset_key)
+                && (asset.mime_type.starts_with("text/html")
+                    || looks_like_html_fallback(&asset.bytes))
+            {
+                return StatusCode::NOT_FOUND.into_response();
             }
-            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+            let mime = mime_guess::from_path(&rel)
+                .first_raw()
+                .map(ToString::to_string)
+                .unwrap_or(asset.mime_type);
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, mime)
+                .body(Body::from(asset.bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+        if is_missing_static_asset(&asset_key) {
+            return StatusCode::NOT_FOUND.into_response();
         }
     }
 
-    let index_path = root.join("index.html");
-    match tokio::fs::read_to_string(&index_path).await {
-        Ok(html) => {
+    let index_asset = resolver
+        .get("index.html".to_string())
+        .or_else(|| resolver.get("/index.html".to_string()));
+    match index_asset {
+        Some(asset) => {
+            let html = String::from_utf8_lossy(&asset.bytes);
             let injected = inject_bootstrap_html(&html, &state.config.session_token);
             Response::builder()
                 .status(StatusCode::OK)
@@ -1250,9 +1360,9 @@ async fn handle_static(state: Arc<ProxyState>, req: Request) -> Response {
                 .body(Body::from(injected))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
-        Err(_) => (
+        None => (
             StatusCode::NOT_FOUND,
-            "index.html not found in static directory",
+            "index.html not found in embedded assets",
         )
             .into_response(),
     }
@@ -1550,5 +1660,22 @@ mod tests {
             .await
             .expect("preferred bind");
         assert_eq!(direct.local_addr().unwrap().port(), p2);
+    }
+
+    #[test]
+    fn test_embedded_asset_key_and_missing_asset_classification() {
+        let rel = sanitize_static_path("/assets/index-abc123.js");
+        assert_eq!(embedded_asset_key(&rel), "assets/index-abc123.js");
+        assert!(is_missing_static_asset("assets/index-abc123.js"));
+        assert!(is_missing_static_asset("assets/missing"));
+        assert!(is_missing_static_asset("apple-touch-icon.png"));
+
+        let traversal = sanitize_static_path("/../../assets/app.css");
+        assert_eq!(embedded_asset_key(&traversal), "assets/app.css");
+
+        let spa = sanitize_static_path("/settings/appearance");
+        assert_eq!(embedded_asset_key(&spa), "settings/appearance");
+        assert!(!is_missing_static_asset("settings/appearance"));
+        assert!(!is_missing_static_asset(""));
     }
 }

@@ -93,7 +93,7 @@ Caduceus is a **standalone, frontend-only** desktop interface for Hermes Agent.
 1. **Install Hermes Agent** first and verify `hermes` is available on your `PATH`:
    - Follow the [Hermes Agent installation guide](https://github.com/NousResearch/hermes-agent).
 2. **Download Caduceus** for your platform from [GitHub Releases](https://github.com/maybegrim/Caduceus/releases):
-   - **Windows:** `.exe` (NSIS installer) or `.msi`
+   - **Windows:** `x64-setup.exe` (64-bit) or `arm64-setup.exe` (Windows on ARM)
    - **macOS:** `.dmg` (Apple Silicon `aarch64` or Intel `x86_64`)
    - **Linux:** `.AppImage` or `.deb`
 3. **Launch Caduceus:** On startup, Caduceus automatically connects to your local Hermes Agent gateway and opens the **Customize Caduceus** studio on first run.
