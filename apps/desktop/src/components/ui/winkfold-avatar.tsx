@@ -347,7 +347,7 @@ export function WinkfoldAvatar({
   const effectivePalette = palette ?? resolved.palette
   const hexOverride = toWinkfoldHex(effectiveColor)
   const accentHex = hexOverride ?? toWinkfoldHex(resolved.accentColor) ?? resolved.item.defaultBg
-  const colorsProp = effectivePalette ? effectivePalette : [accentHex]
+  const colorsProp = hexOverride ? [hexOverride] : effectivePalette ? effectivePalette : [accentHex]
 
   const statusDots: Array<'error' | 'needs-input' | 'unread'> = []
 
@@ -403,6 +403,7 @@ export function WinkfoldAvatar({
         >
           <Avatar
             avatar={resolved.avatarId}
+            background={hexOverride ?? undefined}
             colors={colorsProp}
             data-bot-face={omitFaceAttribute ? undefined : faceName}
             interactive={interactive}

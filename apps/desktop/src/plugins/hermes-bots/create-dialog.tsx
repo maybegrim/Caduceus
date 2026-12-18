@@ -535,10 +535,9 @@ function saveCreatedAgentAppearance({
   slug,
   title
 }: CreatedAgentAppearance): void {
-  // Redesign's artwork sheet: materialize the orb and colour the preview showed
-  // when unpicked, so the agent keeps the look the dialog offered it.
   const savedShape = resolveCreatedShape(portal, image, shape, lookName)
-  const color = pickedColor ?? (portal ? avatarColor(null, lookName) : null)
+  const color = pickedColor?.trim() || null
+  const customized = Boolean(color || image || savedShape.startsWith('winkfold:'))
 
   if (!remoteTarget) {
     saveBotMeta(
@@ -546,6 +545,7 @@ function saveCreatedAgentAppearance({
       {
         shape: savedShape,
         color: color ?? undefined,
+        custom: customized || undefined,
         image,
         imageKind: image ? 'photo' : 'shape',
         title,
@@ -556,12 +556,10 @@ function saveCreatedAgentAppearance({
     return
   }
 
-  // The bot lives on ANOTHER machine — local bot-meta is scoped to the active
-  // gateway, so write appearance/title into the remote profile's ui_meta (and
-  // asset store) directly. Best-effort: the profile exists either way.
   const { image: avatarImage, ...look } = {
     shape: savedShape,
     color,
+    custom: customized || undefined,
     image,
     imageKind: image ? 'photo' : 'shape',
     title,

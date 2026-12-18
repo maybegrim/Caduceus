@@ -358,4 +358,38 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     expect(autoEl()?.getAttribute('data-winkfold-pack')).toBe('pixels')
     expect(customEl()?.getAttribute('data-winkfold-id')).toBe('doodles/winking')
   })
+
+  it('persists explicit bot color on create/edit and never lets defaultPalette override it', () => {
+    setCaduceusAvatarPrefs({ defaultPack: 'doodles', defaultPalette: 'ocean', defaultShape: 'squircle' })
+
+    mirrorOrbAppearanceToPortal(
+      'freshbot',
+      { color: '#FF5D8F', shape: 'winkfold:blots:bonk:squircle:ocean' },
+      'local'
+    )
+
+    expect($portalAgentAvatars.get().freshbot?.color).toBe('#FF5D8F')
+
+    const { container } = render(
+      <div data-testid="freshbot">
+        <WinkfoldAvatar connectionId="local" profile="freshbot" size={36} />
+      </div>
+    )
+
+    const htmlAfterCreate = container.innerHTML.toUpperCase()
+    expect(htmlAfterCreate).toContain('#FF5D8F')
+
+    act(() => {
+      setCaduceusAvatarPrefs({ defaultPalette: 'mono' })
+    })
+
+    expect(container.innerHTML.toUpperCase()).toContain('#FF5D8F')
+
+    act(() => {
+      mirrorOrbAppearanceToPortal('freshbot', { color: '#00B4D8' }, 'local')
+    })
+
+    expect($portalAgentAvatars.get().freshbot?.color).toBe('#00B4D8')
+    expect(container.innerHTML.toUpperCase()).toContain('#00B4D8')
+  })
 })

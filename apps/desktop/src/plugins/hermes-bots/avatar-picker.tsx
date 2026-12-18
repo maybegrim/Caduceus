@@ -60,7 +60,7 @@ export function AvatarEditorPreview({ color, image, name, shape, size }: AvatarE
   if (WinkfoldAvatar) {
     return (
       <WinkfoldAvatar
-        color={color ?? avatarColor(null, name)}
+        color={color}
         image={image}
         name={name}
         profile={name}

@@ -76,6 +76,9 @@ export function WinkfoldAvatarPicker({
     emitSpec({ pack: pick.pack, slug: pick.slug })
   }
 
+  const explicitHex =
+    typeof color === 'string' && /^#[\da-f]{3}([\da-f]{3})?$/i.test(color.trim()) ? color.trim() : null
+
   return (
     <div className="flex w-full flex-col gap-2.5" data-slot="winkfold-avatar-picker">
       <div className="flex flex-wrap items-center gap-1" role="tablist">
@@ -153,7 +156,9 @@ export function WinkfoldAvatarPicker({
         {!disableColors ? (
           <div aria-label="Color palette" className="flex flex-wrap items-center gap-1" role="group">
             {WINKFOLD_PALETTES.map(entry => {
-              const active = entry.id === resolved.palette
+              const active = explicitHex
+                ? explicitHex.toLowerCase() === entry.accent.toLowerCase()
+                : entry.id === resolved.palette
 
               return (
                 <button
@@ -165,7 +170,7 @@ export function WinkfoldAvatarPicker({
                   )}
                   key={entry.id}
                   onClick={() => {
-                    emitSpec({ palette: entry.id })
+                    emitSpec({ palette: null })
                     onColor?.(entry.accent)
                   }}
                   style={{ backgroundColor: entry.accent }}
@@ -211,7 +216,8 @@ export function WinkfoldAvatarPicker({
                 >
                   <Avatar
                     avatar={item.id}
-                    colors={resolved.palette ?? [resolved.accentColor]}
+                    background={explicitHex ?? undefined}
+                    colors={explicitHex ? [explicitHex] : (resolved.palette ?? [resolved.accentColor])}
                     interactive={false}
                     motion="hover"
                     name={profile || item.slug}

@@ -401,14 +401,18 @@ export function resolveWinkfoldSpec(
         ? 'circle'
         : 'squircle'
 
+  const explicitColor = options?.color?.trim() || ''
   const palette =
-    options?.defaultPalette && options.defaultPalette !== 'auto' && isWinkfoldPalette(options.defaultPalette)
+    !explicitColor &&
+    options?.defaultPalette &&
+    options.defaultPalette !== 'auto' &&
+    isWinkfoldPalette(options.defaultPalette)
       ? options.defaultPalette
       : undefined
 
   return {
     accentColor:
-      options?.color?.trim() || paletteAccentColor(palette, saltedSeed) || deterministicAccentFor(saltedSeed, item),
+      explicitColor || paletteAccentColor(palette, saltedSeed) || deterministicAccentFor(saltedSeed, item),
     avatarId: item.id,
     explicit: false,
     item,
