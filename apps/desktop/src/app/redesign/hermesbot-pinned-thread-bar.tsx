@@ -6,7 +6,6 @@ import { useLocation, useNavigate } from 'react-router'
 import { HermesBotCustomizePopover } from '@/app/chat/sidebar/portal/hermesbot-bot-popover'
 import { deleteSingleThread } from '@/app/chat/sidebar/portal/hermesbot-delete-dialog'
 import { isBotPinned } from '@/app/chat/sidebar/portal/hermesbot-sidebar-state'
-import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
 import { openSession } from '@/app/open-session'
 import { $workspaceIsPage, appViewForPath, isOverlayView } from '@/app/routes'
 import { AgentOrb } from '@/components/ui/agent-orb'
@@ -29,7 +28,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
 import { sessionTitle } from '@/lib/chat-runtime'
-import { Plus, Star, Trash2 } from '@/lib/icons'
+import { Star, Trash2 } from '@/lib/icons'
 import { coarseElapsed } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { $openBotChat } from '@/plugins/hermes-bots/bot-state'
@@ -211,13 +210,7 @@ export function useActiveSessionIsCanonicalBotChat(): boolean {
   return Boolean(row && row.title === CANONICAL_CHAT_TITLE)
 }
 
-export function HermesBotTopBarLeading({
-  paneId,
-  showInlineNewThread = false
-}: {
-  paneId: string
-  showInlineNewThread?: boolean
-}) {
+export function HermesBotTopBarLeading({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const page = useStore($workspaceIsPage)
@@ -260,14 +253,6 @@ export function HermesBotTopBarLeading({
     })
   }
 
-  const handleNewThread = () => {
-    startSimplifiedAgentSession({
-      connectionId,
-      profile,
-      targetProfile: profile
-    })
-  }
-
   return (
     <div
       className="flex min-w-0 max-w-full shrink items-center gap-1.5 pl-2 pr-1 [-webkit-app-region:no-drag]"
@@ -295,22 +280,6 @@ export function HermesBotTopBarLeading({
         </PopoverAnchor>
         {popoverOpen && <HermesBotCustomizePopover identity={identity} onClose={() => setPopoverOpen(false)} />}
       </Popover>
-
-      {!compact && showInlineNewThread && !(isPinned && threads.length > 0) && (
-        <Tip label={`New thread with ${identity.title}`} placement="toolbar">
-          <button
-            aria-label={`New thread with ${identity.title}`}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded text-(--portal-text-tertiary) transition-colors hover:bg-(--portal-surface-row-hover) hover:text-(--portal-text-primary) [-webkit-app-region:no-drag]"
-            data-no-drag=""
-            data-slot="hb-top-new-thread"
-            onClick={handleNewThread}
-            onPointerDown={event => event.stopPropagation()}
-            type="button"
-          >
-            <Plus aria-hidden className="size-3.5" />
-          </button>
-        </Tip>
-      )}
 
       {!compact && isPinned && threads.length > 0 && (
         <>
@@ -425,20 +394,6 @@ export function HermesBotTopBarLeading({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-
-            <Tip label={`New thread with ${identity.title}`} placement="toolbar">
-              <button
-                aria-label={`New thread with ${identity.title}`}
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded text-(--portal-text-tertiary) transition-colors hover:bg-(--portal-surface-row-hover) hover:text-(--portal-text-primary) [-webkit-app-region:no-drag]"
-                data-no-drag=""
-                data-slot="hb-pinned-new-thread"
-                onClick={handleNewThread}
-                onPointerDown={event => event.stopPropagation()}
-                type="button"
-              >
-                <Plus aria-hidden className="size-3.5" />
-              </button>
-            </Tip>
           </div>
         </>
       )}

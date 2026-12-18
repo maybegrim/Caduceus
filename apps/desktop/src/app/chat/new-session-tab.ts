@@ -2,7 +2,11 @@ import { atom } from 'nanostores'
 
 import type { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import { $workspaceMode, $workspaceNewSessionTarget, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
-import { type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
+import { $defaultProfileRoute } from '@/store/default-profile'
+import { $focusedAgentOwner } from '@/store/focused-agent'
+import { $activeGatewayProfile, type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
+import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import type { NewSessionSplitHandler } from './new-session-drag'
 import { frontUntouchedDraftTab } from './reuse-draft-tab'
@@ -92,6 +96,31 @@ export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void 
   }
 
   if (pendingCreates.has(DEFAULT_TAB_KEY) || frontUntouchedDraftTab()) {
+    return
+  }
+
+  const focusedStoredId = $focusedStoredSessionId.get()
+  const focusedIsListed = Boolean(
+    focusedStoredId && $sessions.get().some(row => sessionMatchesStoredId(row, focusedStoredId))
+  )
+  const focusedOwner = focusedIsListed ? $focusedAgentOwner.get() : null
+  const defaultProfile = normalizeProfileKey($defaultProfileRoute.get()?.profile || $activeGatewayProfile.get() || 'default')
+
+  if (focusedOwner?.profile && normalizeProfileKey(focusedOwner.profile) !== defaultProfile) {
+    const profile = normalizeProfileKey(focusedOwner.profile)
+    const target: TabTarget = focusedOwner.connectionId
+      ? {
+          profile,
+          route: {
+            connectionId: focusedOwner.connectionId,
+            profile,
+            targetProfile: profile
+          }
+        }
+      : { profile }
+
+    singleFlight(newSessionTabKey(target), () => openNewSessionTile('center', { ...target, listed: false }))
+
     return
   }
 

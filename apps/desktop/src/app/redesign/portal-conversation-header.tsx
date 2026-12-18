@@ -42,8 +42,6 @@ import {
 import { ChevronDown, Mic, Plus, Square, X } from '@/lib/icons'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
-import { $focusedAgentOwner } from '@/store/focused-agent'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $currentModel, $currentReasoningEffort, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -56,6 +54,7 @@ import { $widthClass } from './breakpoints'
 import {
   HermesBotTopBarLeading,
   useActiveSessionIsCanonicalBotChat,
+  useActiveTopBarBot,
   usePinnedBotTopBarHasThreads
 } from './hermesbot-pinned-thread-bar'
 import { $pageHasNavToggle } from './page-header'
@@ -230,16 +229,14 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
 
     return {
       conversationBar: true,
-      conversationHeader: <PortalConversationHeader hideNewThread={hideSingleTabStrip} paneId={options.active} />,
+      conversationHeader: <PortalConversationHeader paneId={options.active} />,
       headerLeading: (
         <>
           {compact ? <PortalCompactNavToggle paneId={options.active} /> : null}
-          <HermesBotTopBarLeading
-            paneId={options.active}
-            showInlineNewThread={hideSingleTabStrip && !pinnedBotHasThreads}
-          />
+          <HermesBotTopBarLeading paneId={options.active} />
         </>
       ),
+      hideNewTab: true,
       hideTabStrip: hideSingleTabStrip,
       stripless: true,
       stripTrailing:
@@ -431,14 +428,13 @@ function HermesBotHeaderModelPill() {
   )
 }
 
-function HermesBotHeaderQuickActions({ hideNewThread = false }: { hideNewThread?: boolean }) {
-  const focusedOwner = useStore($focusedAgentOwner)
-  const activeProfile = useStore($activeGatewayProfile)
+function HermesBotHeaderQuickActions() {
+  const { connectionId, identity, profile } = useActiveTopBarBot()
+  const newThreadLabel = `New thread with ${identity.title}`
 
   const handleNewThread = () => {
-    const profile = focusedOwner?.profile || activeProfile || 'default'
     startSimplifiedAgentSession({
-      connectionId: focusedOwner?.connectionId ?? null,
+      connectionId,
       profile,
       targetProfile: profile
     })
@@ -450,22 +446,20 @@ function HermesBotHeaderQuickActions({ hideNewThread = false }: { hideNewThread?
       data-no-drag=""
       data-slot="hb-header-quick-actions"
     >
-      {!hideNewThread && (
-        <Tip label="New thread" placement="toolbar">
-          <button
-            aria-label="New thread"
-            className="inline-flex h-7 items-center gap-1 rounded border border-(--portal-stroke-hairline) bg-transparent px-2 text-xs font-medium text-(--portal-text-secondary) transition-colors hover:bg-(--portal-surface-row-hover) hover:text-(--portal-text-primary)"
-            data-no-drag=""
-            data-slot="hb-header-new-thread"
-            onClick={handleNewThread}
-            onPointerDown={event => event.stopPropagation()}
-            type="button"
-          >
-            <Plus aria-hidden className="size-3.5" />
-            <span>Thread</span>
-          </button>
-        </Tip>
-      )}
+      <Tip label={newThreadLabel} placement="toolbar">
+        <button
+          aria-label={newThreadLabel}
+          className="inline-flex h-7 items-center gap-1 rounded border border-(--portal-stroke-hairline) bg-transparent px-2 text-xs font-medium text-(--portal-text-secondary) transition-colors hover:bg-(--portal-surface-row-hover) hover:text-(--portal-text-primary)"
+          data-no-drag=""
+          data-slot="hb-header-new-thread"
+          onClick={handleNewThread}
+          onPointerDown={event => event.stopPropagation()}
+          type="button"
+        >
+          <Plus aria-hidden className="size-3.5" />
+          <span>Thread</span>
+        </button>
+      </Tip>
       <HermesBotHeaderModelPill />
       <Tip label="Voice mode" placement="toolbar">
         <button
@@ -566,13 +560,7 @@ function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
 /** Chrome stays outside the chat host, so mode/theme changes cannot discard its draft.
  *  Engineer mode 48px chat bar trailing controls (Figma J1–J3 / M3): the chats toggle (always, open
  *  or folded), right side-panel toggle, and compact ⌄ View menu (bottom status bar stays intact). */
-export function PortalConversationHeader({
-  hideNewThread = false,
-  paneId
-}: {
-  hideNewThread?: boolean
-  paneId: string
-}) {
+export function PortalConversationHeader({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
 
@@ -582,7 +570,7 @@ export function PortalConversationHeader({
 
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools" data-tauri-drag-region="">
-      <HermesBotHeaderQuickActions hideNewThread={hideNewThread} />
+      <HermesBotHeaderQuickActions />
       <PortalChatsToggle />
       <PortalSidePanelToggle />
       <PortalViewMenu />
