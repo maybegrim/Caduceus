@@ -24,6 +24,7 @@ import {
   setAgentChatOrder
 } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
@@ -62,6 +63,7 @@ import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNo
 import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
+import { startSimplifiedAgentSession } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
 import type { SessionListCap } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
@@ -997,6 +999,18 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   const handleNewChatFallback = () => {
+    const focusedOwner = $focusedAgentOwner.get()
+
+    if (focusedOwner?.profile) {
+      startSimplifiedAgentSession({
+        connectionId: focusedOwner.connectionId.trim() || null,
+        profile: focusedOwner.profile,
+        targetProfile: focusedOwner.profile
+      })
+
+      return
+    }
+
     $newChatProfile.set(null)
     props.onNavigate({
       id: 'new-session',

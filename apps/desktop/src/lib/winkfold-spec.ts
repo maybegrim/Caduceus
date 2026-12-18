@@ -38,6 +38,12 @@ export interface WinkfoldPaletteInfo {
   readonly colors: readonly string[]
 }
 
+export interface WinkfoldColorSwatch {
+  readonly id: string
+  readonly label: string
+  readonly hex: string
+}
+
 export interface ParsedWinkfoldSpec {
   readonly pack: WinkfoldPack
   readonly avatarId: string
@@ -78,6 +84,33 @@ export const WINKFOLD_PALETTES: readonly WinkfoldPaletteInfo[] = [
   { id: 'earth', label: 'Earth', accent: '#DDA15E', colors: PALETTES.earth },
   { id: 'mono', label: 'Mono', accent: '#71717A', colors: PALETTES.mono },
   { id: 'boring', label: 'Classic', accent: '#F0AB3D', colors: PALETTES.boring }
+]
+
+export const WINKFOLD_AVATAR_SWATCHES: readonly WinkfoldColorSwatch[] = [
+  { hex: '#8B5CF6', id: 'electric-violet', label: 'Electric Violet' },
+  { hex: '#A855F7', id: 'royal-purple', label: 'Royal Purple' },
+  { hex: '#6366F1', id: 'indigo', label: 'Indigo' },
+  { hex: '#7C3AED', id: 'iris', label: 'Iris' },
+  { hex: '#2563EB', id: 'cobalt', label: 'Cobalt' },
+  { hex: '#3B82F6', id: 'azure', label: 'Azure' },
+  { hex: '#0EA5E9', id: 'sky', label: 'Sky' },
+  { hex: '#06B6D4', id: 'cyan', label: 'Cyan' },
+  { hex: '#22D3EE', id: 'aqua', label: 'Aqua' },
+  { hex: '#14B8A6', id: 'teal', label: 'Teal' },
+  { hex: '#10B981', id: 'emerald', label: 'Emerald' },
+  { hex: '#22C55E', id: 'jade', label: 'Jade' },
+  { hex: '#34D399', id: 'mint', label: 'Mint' },
+  { hex: '#84CC16', id: 'lime', label: 'Lime' },
+  { hex: '#EAB308', id: 'gold', label: 'Gold' },
+  { hex: '#F59E0B', id: 'amber', label: 'Amber' },
+  { hex: '#F97316', id: 'tangerine', label: 'Tangerine' },
+  { hex: '#FB7185', id: 'coral', label: 'Coral' },
+  { hex: '#EF4444', id: 'crimson', label: 'Crimson' },
+  { hex: '#F43F5E', id: 'rose', label: 'Rose' },
+  { hex: '#EC4899', id: 'magenta', label: 'Magenta' },
+  { hex: '#D946EF', id: 'fuchsia', label: 'Fuchsia' },
+  { hex: '#C2410C', id: 'terracotta', label: 'Terracotta' },
+  { hex: '#64748B', id: 'slate', label: 'Slate' }
 ]
 
 const VALID_PACKS = new Set<string>(WINKFOLD_PACKS.map(entry => entry.id))

@@ -776,7 +776,10 @@ export function AppContextMenu() {
       ? terminalSections(open, t)
       : open.kind === 'guest'
         ? guestSections(open, t)
-        : (list => (list.length ? list : [[<ShellMenuItems key="shell" kit={DROPDOWN_KIT} />]]))(
+        : (list =>
+            list.length
+              ? list
+              : [[<ShellMenuItems chatSurfaceAnchor={open.target.chatSurfaceAnchor} key="shell" kit={DROPDOWN_KIT} />]])(
             domSections(open, t, composerSections)
           )
 

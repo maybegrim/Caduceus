@@ -16,7 +16,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "sync", "fs"] }
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
 tokio-tungstenite = "0.26"
 futures-util = "0.3"

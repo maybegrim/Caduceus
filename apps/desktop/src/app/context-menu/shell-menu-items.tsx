@@ -2,6 +2,8 @@ import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
+import { $activeTopBarBot } from '@/app/redesign/hermesbot-pinned-thread-bar'
 import { isPortalZoneStripless } from '@/app/redesign/portal-zone-stripless'
 import { $layoutEditRevealsHidden } from '@/components/pane-shell/edit-mode'
 import { resolveDisplayedGroupPanes } from '@/components/pane-shell/tree/renderer/strip-visibility'
@@ -22,7 +24,11 @@ import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { $registryVersion, registry } from '@/contrib/registry'
 import { type Translations, useI18n } from '@/i18n'
 import { openCommandPalette } from '@/store/command-palette'
+import { $focusedAgentOwner } from '@/store/focused-agent'
+import { normalizeProfileKey } from '@/store/profile'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
+import { $sessions, getSessionOwnerHints, sessionMatchesStoredId } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { $profileRailAvailable, $statusbarStripAvailable } from '@/store/statusbar-strip'
@@ -110,6 +116,95 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
   return () => void toggleGroupTabStrip(target, { active, paneFor, shown })
 }
 
+interface ResolvedChatNewSessionOwner {
+  connectionId: string | null
+  profile: string
+}
+
+function resolveTileOwner(storedId: string): ResolvedChatNewSessionOwner | null {
+  const hints = getSessionOwnerHints(storedId)
+
+  if (hints.length === 1) {
+    return {
+      connectionId: hints[0].connectionId.trim() || null,
+      profile: normalizeProfileKey(hints[0].profile)
+    }
+  }
+
+  const tile = $sessionTiles.get().find(item => item.storedSessionId === storedId)
+
+  if (tile?.ownerRoute?.profile) {
+    return {
+      connectionId: tile.ownerRoute.connectionId.trim() || null,
+      profile: normalizeProfileKey(tile.ownerRoute.profile)
+    }
+  }
+
+  if (tile?.ownerProfile) {
+    return {
+      connectionId: null,
+      profile: normalizeProfileKey(tile.ownerProfile)
+    }
+  }
+
+  const owners = new Map<string, ResolvedChatNewSessionOwner>()
+
+  for (const row of $sessions.get().filter(session => sessionMatchesStoredId(session, storedId))) {
+    const connectionId = String(row.connection_id || '').trim() || null
+    const profile = normalizeProfileKey(row.profile)
+
+    owners.set(`${connectionId ?? ''}::${profile}`, { connectionId, profile })
+  }
+
+  return owners.size === 1 ? [...owners.values()][0] : null
+}
+
+function resolveChatNewSessionOwner(
+  chatSurfaceAnchor: string | null | undefined,
+  pathname: string,
+  workspaceIsPage: boolean
+): ResolvedChatNewSessionOwner | null {
+  if (chatSurfaceAnchor?.startsWith('session-tile:')) {
+    const storedId = chatSurfaceAnchor.slice('session-tile:'.length).trim()
+
+    if (storedId) {
+      const tileOwner = resolveTileOwner(storedId)
+
+      if (tileOwner) {
+        return tileOwner
+      }
+    }
+  }
+
+  const inChatView =
+    chatSurfaceAnchor === 'workspace' ||
+    (!isOverlayView(appViewForPath(pathname)) && !workspaceIsPage && !isWorkspacePageRoute(pathname))
+
+  if (!inChatView) {
+    return null
+  }
+
+  const focusedOwner = $focusedAgentOwner.get()
+
+  if (focusedOwner?.profile) {
+    return {
+      connectionId: focusedOwner.connectionId.trim() || null,
+      profile: normalizeProfileKey(focusedOwner.profile)
+    }
+  }
+
+  const activeTopBar = $activeTopBarBot.get()
+
+  if (activeTopBar?.profile) {
+    return {
+      connectionId: activeTopBar.connectionId?.trim() || null,
+      profile: normalizeProfileKey(activeTopBar.profile)
+    }
+  }
+
+  return null
+}
+
 /** Bare right-click on app chrome: the window verbs (the old shell fallback). */
 function shellSections(
   kit: MenuKit,
@@ -118,13 +213,14 @@ function shellSections(
   primaryOnly: boolean,
   statusbarStrip: boolean,
   profileRail: boolean,
-  onToggleTabStrip: (() => void) | null
+  onToggleTabStrip: (() => void) | null,
+  onNewChat: () => void
 ): ReactNode[][] {
   const newChat = renderActionItem(kit, {
     icon: 'add',
     key: 'shell-new-chat',
     label: t.commandCenter.nav.newChat.title,
-    onSelect: () => navigateToWorkspacePage(navigate, NEW_CHAT_ROUTE)
+    onSelect: onNewChat
   })
 
   const settings = renderActionItem(kit, {
@@ -193,14 +289,40 @@ function shellSections(
 }
 
 /** Shared by bare app chrome and the pane body's fallback section. */
-export function ShellMenuItems({ kit, primaryOnly = false }: { kit: MenuKit; primaryOnly?: boolean }) {
+export function ShellMenuItems({
+  chatSurfaceAnchor,
+  kit,
+  primaryOnly = false
+}: {
+  chatSurfaceAnchor?: string | null
+  kit: MenuKit
+  primaryOnly?: boolean
+}) {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const workspaceIsPage = useStore($workspaceIsPage)
   const { t } = useI18n()
   const statusbarStrip = useStore($statusbarStripAvailable)
   const profileRail = useStore($profileRailAvailable)
   const onToggleTabStrip = useTabStripToggleAction(primaryOnly)
 
-  return shellSections(kit, navigate, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip).map(
+  const onNewChat = () => {
+    const owner = resolveChatNewSessionOwner(chatSurfaceAnchor, pathname, workspaceIsPage)
+
+    if (owner) {
+      startSimplifiedAgentSession({
+        connectionId: owner.connectionId,
+        profile: owner.profile,
+        targetProfile: owner.profile
+      })
+
+      return
+    }
+
+    navigateToWorkspacePage(navigate, NEW_CHAT_ROUTE)
+  }
+
+  return shellSections(kit, navigate, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip, onNewChat).map(
     (section, index) => (
       <div className="contents" key={index}>
         {index > 0 && <kit.Separator />}

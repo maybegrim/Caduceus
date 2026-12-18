@@ -10,6 +10,7 @@
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
 
 export interface ContextMenuDomTarget {
+  chatSurfaceAnchor: string | null
   /** Set only when the click landed in a composer: what the composer
    *  context-menu area may see and act on (see `composer-menu.ts`). */
   composer: ComposerMenuTarget | null
@@ -46,12 +47,14 @@ function editableFrom(element: Element | null): HTMLElement | null {
 
 export function resolveDomTarget(element: Element | null): ContextMenuDomTarget {
   const anchor = element?.closest('a[href]')
+  const chatSurface = element?.closest('[data-chat-surface]')
   const dialogContent = element?.closest('[data-slot="dialog-content"]')
   const image = element?.closest('img')
   const linkUrl = anchor?.getAttribute('href')?.trim() ?? ''
   const editable = editableFrom(element)
 
   return {
+    chatSurfaceAnchor: chatSurface?.getAttribute('data-session-anchor')?.trim() || null,
     composer: captureComposerMenuTarget(editable),
     dialogPortalContainer: dialogContent instanceof HTMLElement ? dialogContent : null,
     editable,

@@ -137,6 +137,7 @@ pub fn run() {
                 .min_inner_size(900.0, 620.0)
                 .decorations(false)
                 .shadow(true)
+                .disable_drag_drop_handler()
                 .background_color(Color(11, 11, 13, 255))
                 .on_navigation(move |url| {
                     let s = url.as_str();

@@ -1,8 +1,8 @@
-use crate::gateway::GatewayClient;
+use crate::gateway::{strip_verbatim_prefix, GatewayClient};
 use crate::updater::{CaduceusUpdateState, CaduceusUpdater};
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Query, Request, State};
 use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -11,9 +11,10 @@ use axum::Router;
 use futures_util::{stream, SinkExt, StreamExt};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 use tokio::net::TcpListener;
@@ -27,6 +28,9 @@ const MAX_BATCH_BODY_BYTES: usize = 8 * 1024;
 const MAX_BATCH_TICKETS: usize = 64;
 const MAX_API_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CONTROL_BODY_BYTES: usize = 4 * 1024;
+const MAX_CHAT_FILE_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FILE_UPLOAD_MULTIPART_BYTES: usize = 20 * 1024 * 1024;
+const UPLOAD_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
 const TICKET_TTL_SECONDS: u32 = 30;
 const FANOUT_CONCURRENCY: usize = 8;
 const PROFILES_CACHE_TTL: Duration = Duration::from_secs(8);
@@ -48,6 +52,9 @@ struct ProxyState {
     config: ProxyConfig,
     http_client: reqwest::Client,
     profiles_cache: Arc<RwLock<Option<(Instant, Vec<String>)>>>,
+    local_file_ticket: String,
+    #[cfg(test)]
+    hermes_home_override: Option<PathBuf>,
 }
 
 async fn bind_loopback_listener(preferred_ports: &[u16]) -> Result<TcpListener, String> {
@@ -89,9 +96,22 @@ async fn start_proxy_with_ports(
         config,
         http_client,
         profiles_cache: Arc::new(RwLock::new(None)),
+        local_file_ticket: uuid::Uuid::new_v4().to_string(),
+        #[cfg(test)]
+        hermes_home_override: None,
     });
 
-    let app = Router::new()
+    let app = build_proxy_router(state);
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    Ok((port, handle))
+}
+
+fn build_proxy_router(state: Arc<ProxyState>) -> Router {
+    Router::new()
         .route("/__hermesbot/window/start-drag", post(handle_window_start_drag))
         .route("/__hermesbot/window/minimize", post(handle_window_minimize))
         .route(
@@ -108,17 +128,17 @@ async fn start_proxy_with_ports(
             "/__hermesbot/app/update/install",
             post(handle_app_update_install),
         )
+        .route(
+            "/api/chat/file-upload",
+            post(handle_local_file_upload)
+                .layer(DefaultBodyLimit::max(MAX_FILE_UPLOAD_MULTIPART_BYTES)),
+        )
+        .route("/api/files/ticket", post(handle_local_files_ticket))
         .route("/api/webapp/socket-ticket", post(handle_socket_ticket))
         .route("/api", any(handle_api))
         .route("/api/{*rest}", any(handle_api))
         .fallback(any(handle_frontend))
-        .with_state(state);
-
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    Ok((port, handle))
+        .with_state(state)
 }
 
 fn main_window(state: &ProxyState) -> Option<tauri::WebviewWindow> {
@@ -234,8 +254,8 @@ pub fn validate_external_url(raw: &str) -> Result<String, String> {
     Ok(parsed.to_string())
 }
 
-fn resolve_hermes_logs_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HERMES_HOME")
+fn resolve_hermes_home() -> Option<PathBuf> {
+    std::env::var_os("HERMES_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
@@ -251,13 +271,323 @@ fn resolve_hermes_logs_dir() -> Option<PathBuf> {
                     .filter(|v| !v.is_empty())
                     .map(|base| PathBuf::from(base).join(".hermes"))
             }
-        })?;
+        })
+}
+
+fn resolve_hermes_logs_dir() -> Option<PathBuf> {
+    let home = resolve_hermes_home()?;
     let logs = home.join("logs");
     if logs.exists() {
         Some(logs)
     } else {
         Some(home)
     }
+}
+
+fn is_safe_upload_profile_name(name: &str) -> bool {
+    if name.is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    !name
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control())
+}
+
+fn sanitize_ascii_run(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_dash = false;
+    for ch in input.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out
+}
+
+pub fn sanitize_upload_filename(raw: Option<&str>) -> String {
+    let base = raw
+        .unwrap_or("")
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .next_back()
+        .unwrap_or("");
+
+    let cleaned = sanitize_ascii_run(base);
+    let (raw_stem, raw_ext) = match cleaned.rfind('.') {
+        Some(idx) if idx > 0 && idx + 1 < cleaned.len() => (&cleaned[..idx], Some(&cleaned[idx + 1..])),
+        _ => (cleaned.as_str(), None),
+    };
+
+    let stem_trimmed = raw_stem.trim_matches(|c| c == '.' || c == '-');
+    let mut stem = if stem_trimmed.is_empty() {
+        "attachment".to_string()
+    } else {
+        stem_trimmed.to_string()
+    };
+
+    if let Some(ext_raw) = raw_ext {
+        let ext_trimmed = ext_raw.trim_matches(|c| c == '.' || c == '-');
+        if !ext_trimmed.is_empty() {
+            let ext: String = ext_trimmed.chars().take(119).collect();
+            let max_stem = 120usize.saturating_sub(ext.len() + 1);
+            if max_stem == 0 {
+                return format!(".{}", ext.chars().take(119).collect::<String>());
+            }
+            if stem.len() > max_stem {
+                stem.truncate(max_stem);
+                let trimmed = stem.trim_matches(|c| c == '.' || c == '-');
+                if trimmed.is_empty() {
+                    stem = "a".to_string();
+                } else {
+                    stem = trimmed.to_string();
+                }
+            }
+            return format!("{}.{}", stem, ext);
+        }
+    }
+
+    if stem.len() > 120 {
+        stem.truncate(120);
+        let trimmed = stem.trim_matches(|c| c == '.' || c == '-');
+        if trimmed.is_empty() {
+            return "attachment".to_string();
+        }
+        return trimmed.to_string();
+    }
+    stem
+}
+
+fn prune_stale_uploads(uploads_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(uploads_dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(UPLOAD_RETENTION_SECS))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("web-") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        if let Ok(modified) = meta.modified() {
+            if modified < cutoff {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn write_upload_file_blocking(
+    hermes_home: PathBuf,
+    named_profile: Option<String>,
+    safe_name: String,
+    bytes: Vec<u8>,
+) -> Result<(String, usize), (StatusCode, String)> {
+    let profile_home = match named_profile {
+        Some(ref prof) => {
+            let dir = hermes_home.join("profiles").join(prof);
+            if !dir.is_dir() {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    "Profile home is unavailable".to_string(),
+                ));
+            }
+            dir
+        }
+        None => hermes_home,
+    };
+
+    let uploads_dir = profile_home.join("uploads");
+    if let Err(e) = std::fs::create_dir_all(&uploads_dir) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to create uploads directory: {}", e),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&uploads_dir, std::fs::Permissions::from_mode(0o700));
+    }
+
+    prune_stale_uploads(&uploads_dir);
+
+    let hex_prefix = &uuid::Uuid::new_v4().simple().to_string()[..16];
+    let dest = uploads_dir.join(format!("web-{}-{}", hex_prefix, safe_name));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts.open(&dest).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to create upload file: {}", e),
+        )
+    })?;
+
+    if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&dest);
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to write upload file: {}", e),
+        ));
+    }
+
+    let clean_path = strip_verbatim_prefix(&dest.to_string_lossy());
+    Ok((clean_path, bytes.len()))
+}
+
+async fn handle_local_files_ticket(State(state): State<Arc<ProxyState>>) -> Response {
+    json_ok(serde_json::json!({
+        "ticket": state.local_file_ticket,
+    }))
+}
+
+async fn handle_local_file_upload(
+    State(state): State<Arc<ProxyState>>,
+    Query(params): Query<HashMap<String, String>>,
+    mut multipart: Multipart,
+) -> Response {
+    let raw_profile = params.get("profile").map(|s| s.trim()).unwrap_or("");
+    let named_profile = if raw_profile.is_empty()
+        || raw_profile == "default"
+        || raw_profile == "current"
+    {
+        None
+    } else if is_safe_upload_profile_name(raw_profile) {
+        Some(raw_profile.to_string())
+    } else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid profile name");
+    };
+
+    #[cfg(test)]
+    let hermes_home = state
+        .hermes_home_override
+        .clone()
+        .or_else(resolve_hermes_home);
+    #[cfg(not(test))]
+    let hermes_home = {
+        let _ = &state;
+        resolve_hermes_home()
+    };
+
+    let Some(hermes_home) = hermes_home else {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not resolve Hermes home directory",
+        );
+    };
+
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut file_name: Option<String> = None;
+
+    loop {
+        let next = match multipart.next_field().await {
+            Ok(f) => f,
+            Err(e) => {
+                let msg = e.body_text();
+                if msg.to_ascii_lowercase().contains("length limit") {
+                    return json_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "File is too large; cap is 16 MiB",
+                    );
+                }
+                return json_error(StatusCode::BAD_REQUEST, &msg);
+            }
+        };
+        let Some(mut field) = next else {
+            break;
+        };
+
+        let is_file_field = field.name() == Some("file");
+        let has_filename = field.file_name().is_some();
+        if !is_file_field && (file_bytes.is_some() || !has_filename) {
+            continue;
+        }
+
+        let candidate_name = field.file_name().map(ToString::to_string);
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = match field.chunk().await {
+            Ok(c) => c,
+            Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.body_text()),
+        } {
+            if buf.len().saturating_add(chunk.len()) > MAX_CHAT_FILE_UPLOAD_BYTES {
+                return json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "File is too large; cap is 16 MiB",
+                );
+            }
+            buf.extend_from_slice(&chunk);
+        }
+
+        file_bytes = Some(buf);
+        file_name = candidate_name;
+        if is_file_field {
+            break;
+        }
+    }
+
+    let Some(bytes) = file_bytes else {
+        return json_error(StatusCode::BAD_REQUEST, "Missing file field");
+    };
+
+    let safe_name = sanitize_upload_filename(file_name.as_deref());
+    let result = tokio::task::spawn_blocking(move || {
+        write_upload_file_blocking(hermes_home, named_profile, safe_name, bytes)
+    })
+    .await;
+
+    match result {
+        Ok(Ok((path, size))) => json_ok(serde_json::json!({
+            "ok": true,
+            "path": path,
+            "size": size,
+        })),
+        Ok(Err((status, detail))) => json_error(status, &detail),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+pub fn strip_local_file_ticket_query(
+    path: &str,
+    query: Option<&str>,
+    local_ticket: &str,
+) -> Option<String> {
+    let q = query?;
+    if path != "/api/fs/download" && path != "/api/files/stream" {
+        return Some(q.to_string());
+    }
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(q.as_bytes())
+        .filter(|(k, v)| !(k == "ticket" && v == local_ticket))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in &pairs {
+        ser.append_pair(k, v);
+    }
+    Some(ser.finish())
 }
 
 async fn handle_open_external(State(state): State<Arc<ProxyState>>, body: Body) -> Response {
@@ -1078,7 +1408,9 @@ async fn handle_api_http(state: Arc<ProxyState>, req: Request) -> Response {
         Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
     };
 
-    let target_url = match &query {
+    let forwarded_query =
+        strip_local_file_ticket_query(&path, query.as_deref(), &state.local_file_ticket);
+    let target_url = match &forwarded_query {
         Some(q) => format!("{}{}?{}", endpoint.api_origin, path, q),
         None => format!("{}{}", endpoint.api_origin, path),
     };
@@ -1898,5 +2230,222 @@ mod tests {
         assert!(validate_external_url("file:///etc/passwd").is_err());
         assert!(validate_external_url("data:text/html,hi").is_err());
         assert!(validate_external_url("").is_err());
+    }
+
+    #[test]
+    fn test_sanitize_upload_filename() {
+        assert_eq!(sanitize_upload_filename(Some("report.pdf")), "report.pdf");
+        assert_eq!(
+            sanitize_upload_filename(Some("../../etc/passwd")),
+            "passwd"
+        );
+        assert_eq!(
+            sanitize_upload_filename(Some(r"C:\Users\Example\my file (1).png")),
+            "my-file-1.png"
+        );
+        assert_eq!(
+            sanitize_upload_filename(Some("日本語ファイル.txt")),
+            "attachment.txt"
+        );
+        assert_eq!(sanitize_upload_filename(Some("")), "attachment");
+        assert_eq!(sanitize_upload_filename(None), "attachment");
+        let long_name = format!("{}.txt", "a".repeat(200));
+        let sanitized = sanitize_upload_filename(Some(&long_name));
+        assert!(sanitized.len() <= 120);
+        assert!(sanitized.ends_with(".txt"));
+    }
+
+    #[test]
+    fn test_strip_local_file_ticket_query() {
+        assert_eq!(
+            strip_local_file_ticket_query(
+                "/api/fs/download",
+                Some("path=%2Ftmp%2Fa.png&ticket=tok-local&profile=default"),
+                "tok-local"
+            ),
+            Some("path=%2Ftmp%2Fa.png&profile=default".to_string())
+        );
+        assert_eq!(
+            strip_local_file_ticket_query(
+                "/api/files/stream",
+                Some("ticket=tok-local"),
+                "tok-local"
+            ),
+            None
+        );
+        assert_eq!(
+            strip_local_file_ticket_query(
+                "/api/fs/download",
+                Some("path=a.png&ticket=other-ticket"),
+                "tok-local"
+            ),
+            Some("path=a.png&ticket=other-ticket".to_string())
+        );
+        assert_eq!(
+            strip_local_file_ticket_query(
+                "/api/other",
+                Some("ticket=tok-local"),
+                "tok-local"
+            ),
+            Some("ticket=tok-local".to_string())
+        );
+    }
+
+    fn build_multipart_body(boundary: &str, field_name: &str, filename: &str, content: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+                field_name, filename
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+        body
+    }
+
+    #[tokio::test]
+    async fn test_local_file_upload_and_files_ticket_routes() {
+        let temp_home = std::env::temp_dir().join(format!(
+            "caduceus-upload-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let named_profile_dir = temp_home.join("profiles").join("atlas");
+        std::fs::create_dir_all(&named_profile_dir).expect("create temp profile dir");
+
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: Arc::new(GatewayClient::new()),
+                dev_url: None,
+                static_dir: None,
+                session_token: "sess-token-xyz".to_string(),
+                app_handle: None,
+                updater: None,
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            hermes_home_override: Some(temp_home.clone()),
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{}", port);
+
+        let ticket_resp = client
+            .post(format!("{}/api/files/ticket", base))
+            .send()
+            .await
+            .expect("files ticket");
+        assert_eq!(ticket_resp.status(), reqwest::StatusCode::OK);
+        let ticket_json: serde_json::Value =
+            serde_json::from_str(&ticket_resp.text().await.unwrap()).unwrap();
+        let file_ticket = ticket_json["ticket"].as_str().unwrap();
+        assert!(!file_ticket.is_empty());
+        assert_ne!(file_ticket, "sess-token-xyz");
+
+        let boundary = "----CaduceusTestBoundary";
+        let payload = b"hello caduceus upload";
+        let default_resp = client
+            .post(format!("{}/api/chat/file-upload", base))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(build_multipart_body(boundary, "file", "notes.txt", payload))
+            .send()
+            .await
+            .expect("default upload");
+        assert_eq!(default_resp.status(), reqwest::StatusCode::OK);
+        let default_json: serde_json::Value =
+            serde_json::from_str(&default_resp.text().await.unwrap()).unwrap();
+        assert_eq!(default_json["ok"], true);
+        assert_eq!(default_json["size"], payload.len());
+        let saved_default = PathBuf::from(default_json["path"].as_str().unwrap());
+        assert_eq!(std::fs::read(&saved_default).unwrap(), payload);
+
+        let named_resp = client
+            .post(format!("{}/api/chat/file-upload?profile=atlas", base))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(build_multipart_body(boundary, "file", "pic.png", b"PNGDATA"))
+            .send()
+            .await
+            .expect("named upload");
+        assert_eq!(named_resp.status(), reqwest::StatusCode::OK);
+        let named_json: serde_json::Value =
+            serde_json::from_str(&named_resp.text().await.unwrap()).unwrap();
+        let saved_named = PathBuf::from(named_json["path"].as_str().unwrap());
+        assert!(saved_named.starts_with(&named_profile_dir));
+        assert_eq!(std::fs::read(&saved_named).unwrap(), b"PNGDATA");
+
+        let missing_profile_resp = client
+            .post(format!("{}/api/chat/file-upload?profile=deleted-bot", base))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(build_multipart_body(boundary, "file", "a.txt", b"x"))
+            .send()
+            .await
+            .expect("missing profile upload");
+        assert_eq!(missing_profile_resp.status(), reqwest::StatusCode::NOT_FOUND);
+        assert!(!temp_home.join("profiles").join("deleted-bot").exists());
+
+        let bad_profile_resp = client
+            .post(format!("{}/api/chat/file-upload?profile=..%2Fescape", base))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(build_multipart_body(boundary, "file", "a.txt", b"x"))
+            .send()
+            .await
+            .expect("bad profile upload");
+        assert_eq!(bad_profile_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let missing_field_resp = client
+            .post(format!("{}/api/chat/file-upload", base))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(format!(
+                "--{}\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nval\r\n--{}--\r\n",
+                boundary, boundary
+            ))
+            .send()
+            .await
+            .expect("missing file field");
+        assert_eq!(missing_field_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let oversized = vec![0u8; MAX_CHAT_FILE_UPLOAD_BYTES + 1];
+        let oversized_resp = client
+            .post(format!("{}/api/chat/file-upload", base))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(build_multipart_body(boundary, "file", "big.bin", &oversized))
+            .send()
+            .await
+            .expect("oversized upload");
+        assert_eq!(
+            oversized_resp.status(),
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&temp_home);
     }
 }

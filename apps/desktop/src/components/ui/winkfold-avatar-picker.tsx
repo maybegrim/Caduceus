@@ -1,7 +1,7 @@
 import '@winkfold/avatars/styles.css'
 
 import { Avatar } from '@winkfold/avatars'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -12,13 +12,36 @@ import {
   randomWinkfoldSpec,
   resolveWinkfoldSpec,
   toWinkfoldAvatarShape,
+  WINKFOLD_AVATAR_SWATCHES,
   WINKFOLD_PACKS,
-  WINKFOLD_PALETTES,
   WINKFOLD_SHAPES,
   type WinkfoldPack,
   type WinkfoldPaletteName,
   type WinkfoldUiShape
 } from '@/lib/winkfold-spec'
+
+const HEX6_RE = /^#[\da-f]{6}$/i
+const HEX3_RE = /^#([\da-f])([\da-f])([\da-f])$/i
+
+function normalizeHex6(value: null | string | undefined): string | null {
+  if (typeof value !== 'string') {
+    return null
+  }
+
+  const trimmed = value.trim()
+
+  if (HEX6_RE.test(trimmed)) {
+    return trimmed.toUpperCase()
+  }
+
+  const short = HEX3_RE.exec(trimmed)
+
+  if (short) {
+    return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`.toUpperCase()
+  }
+
+  return null
+}
 
 export interface WinkfoldAvatarPickerProps {
   profile?: null | string
@@ -76,8 +99,23 @@ export function WinkfoldAvatarPicker({
     emitSpec({ pack: pick.pack, slug: pick.slug })
   }
 
-  const explicitHex =
-    typeof color === 'string' && /^#[\da-f]{3}([\da-f]{3})?$/i.test(color.trim()) ? color.trim() : null
+  const explicitHex = normalizeHex6(color)
+  const pickerHex = explicitHex ?? normalizeHex6(resolved.accentColor) ?? '#8B5CF6'
+  const [hexDraft, setHexDraft] = useState(pickerHex)
+
+  useEffect(() => {
+    setHexDraft(pickerHex)
+  }, [pickerHex])
+
+  const commitColor = (hex: string) => {
+    const normalized = hex.toUpperCase()
+    setHexDraft(normalized)
+    emitSpec({ palette: null })
+    onColor?.(normalized)
+  }
+
+  const isCustomActive =
+    Boolean(explicitHex) && !WINKFOLD_AVATAR_SWATCHES.some(entry => entry.hex.toLowerCase() === explicitHex!.toLowerCase())
 
   return (
     <div className="flex w-full flex-col gap-2.5" data-slot="winkfold-avatar-picker">
@@ -129,7 +167,7 @@ export function WinkfoldAvatarPicker({
         </Button>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-col gap-2">
         <div aria-label="Avatar shape" className="inline-flex items-center gap-1" role="group">
           {WINKFOLD_SHAPES.map(entry => {
             const active = entry.id === resolved.shape
@@ -154,31 +192,75 @@ export function WinkfoldAvatarPicker({
         </div>
 
         {!disableColors ? (
-          <div aria-label="Color palette" className="flex flex-wrap items-center gap-1" role="group">
-            {WINKFOLD_PALETTES.map(entry => {
-              const active = explicitHex
-                ? explicitHex.toLowerCase() === entry.accent.toLowerCase()
-                : entry.id === resolved.palette
+          <div aria-label="Color palette" className="flex flex-col gap-1.5" role="group">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {WINKFOLD_AVATAR_SWATCHES.map(entry => {
+                const active = explicitHex
+                  ? explicitHex.toLowerCase() === entry.hex.toLowerCase()
+                  : pickerHex.toLowerCase() === entry.hex.toLowerCase()
 
-              return (
-                <button
-                  aria-label={entry.label}
-                  aria-pressed={active}
-                  className={cn(
-                    'size-4 rounded-full border transition-transform hover:scale-110',
-                    active ? 'scale-110 border-white ring-2 ring-(--ui-accent)' : 'border-black/20'
-                  )}
-                  key={entry.id}
-                  onClick={() => {
-                    emitSpec({ palette: null })
-                    onColor?.(entry.accent)
+                return (
+                  <button
+                    aria-label={entry.label}
+                    aria-pressed={active}
+                    className={cn(
+                      'size-5 rounded-full border transition-transform hover:scale-110',
+                      active ? 'scale-110 border-white ring-2 ring-(--ui-accent)' : 'border-black/20'
+                    )}
+                    key={entry.id}
+                    onClick={() => commitColor(entry.hex)}
+                    style={{ backgroundColor: entry.hex }}
+                    title={entry.label}
+                    type="button"
+                  />
+                )
+              })}
+
+              <label
+                className={cn(
+                  'relative inline-flex size-5 cursor-pointer items-center justify-center overflow-hidden rounded-full border transition-transform hover:scale-110',
+                  isCustomActive ? 'scale-110 border-white ring-2 ring-(--ui-accent)' : 'border-black/20'
+                )}
+                style={{
+                  background:
+                    'conic-gradient(#EF4444, #F59E0B, #EAB308, #22C55E, #06B6D4, #3B82F6, #8B5CF6, #EC4899, #EF4444)'
+                }}
+                title="Custom color"
+              >
+                <input
+                  aria-label="Custom avatar color"
+                  className="absolute inset-0 size-full cursor-pointer opacity-0"
+                  onChange={event => {
+                    const next = normalizeHex6(event.target.value)
+
+                    if (next) {
+                      commitColor(next)
+                    }
                   }}
-                  style={{ backgroundColor: entry.accent }}
-                  title={entry.label}
-                  type="button"
+                  type="color"
+                  value={pickerHex.toLowerCase()}
                 />
-              )
-            })}
+              </label>
+
+              <input
+                aria-label="Custom avatar hex color"
+                className="h-6 w-[4.75rem] rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) px-1.5 font-mono text-[11px] text-(--ui-text-primary) uppercase focus:border-(--ui-accent) focus:outline-none"
+                maxLength={7}
+                onChange={event => {
+                  const raw = event.target.value
+                  const formatted = raw && !raw.startsWith('#') ? `#${raw}` : raw
+                  setHexDraft(formatted)
+
+                  if (HEX6_RE.test(formatted.trim())) {
+                    commitColor(formatted.trim())
+                  }
+                }}
+                placeholder="#8B5CF6"
+                spellCheck={false}
+                type="text"
+                value={hexDraft}
+              />
+            </div>
           </div>
         ) : null}
       </div>
@@ -218,6 +300,7 @@ export function WinkfoldAvatarPicker({
                     avatar={item.id}
                     background={explicitHex ?? undefined}
                     colors={explicitHex ? [explicitHex] : (resolved.palette ?? [resolved.accentColor])}
+                    embedStyles={false}
                     interactive={false}
                     motion="hover"
                     name={profile || item.slug}
