@@ -123,6 +123,7 @@ import {
 } from '../page-views'
 import { PetGenerateOverlay } from '../pet-generate/pet-generate-overlay'
 import { PortalFreeTierSignIn } from '../redesign/portal-free-tier-sign-in'
+import { CaduceusUpdatePopup } from '../redesign/caduceus-update-popup'
 import { PortalStatusBar } from '../redesign/portal-status-bar'
 import { FileActionDialogs } from '../right-sidebar/file-actions'
 import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
@@ -1458,6 +1459,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           HUD and browser windows have none of the surfaces a tip talks about. */}
         {!isHudWindow() && !isBrowserWindow() && <TipHost />}
         {!isHudWindow() && !isBrowserWindow() && <CaduceusCustomizeWizard />}
+        {!isHudWindow() && !isBrowserWindow() && <CaduceusUpdatePopup />}
       </ContribWiringContext.Provider>
     </StableNavigateContext>
   )

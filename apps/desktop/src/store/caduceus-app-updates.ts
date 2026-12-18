@@ -22,6 +22,9 @@ export interface CaduceusAppUpdateStatus {
 }
 
 const DEFAULT_RELEASE_URL = 'https://github.com/maybegrim/Caduceus/releases'
+export const CADUCEUS_UPDATE_DISMISSED_KEY = 'caduceus.dismissed-update-version.v1'
+const BOOT_POLL_DELAYS_MS = [2500, 7000, 14000] as const
+const PERIODIC_CHECK_INTERVAL_MS = 30 * 60 * 1000
 
 export const DEFAULT_CADUCEUS_APP_UPDATE: CaduceusAppUpdateStatus = {
   currentVersion: '0.1.1',
@@ -35,7 +38,47 @@ export const DEFAULT_CADUCEUS_APP_UPDATE: CaduceusAppUpdateStatus = {
   releaseUrl: DEFAULT_RELEASE_URL
 }
 
+function readDismissedVersion(): string | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  try {
+    const raw = window.localStorage.getItem(CADUCEUS_UPDATE_DISMISSED_KEY)
+
+    return raw && raw.trim() ? raw.trim() : null
+  } catch {
+    return null
+  }
+}
+
 export const $caduceusAppUpdate = atom<CaduceusAppUpdateStatus>(DEFAULT_CADUCEUS_APP_UPDATE)
+export const $caduceusUpdateDismissedVersion = atom<string | null>(readDismissedVersion())
+export const $caduceusUpdateInstallAttempted = atom<boolean>(false)
+
+export function dismissCaduceusUpdatePopup(version: string): void {
+  const trimmed = version.trim()
+
+  if (!trimmed) {
+    return
+  }
+
+  try {
+    window.localStorage.setItem(CADUCEUS_UPDATE_DISMISSED_KEY, trimmed)
+  } catch {
+  }
+
+  $caduceusUpdateDismissedVersion.set(trimmed)
+}
+
+export function resetDismissedCaduceusUpdatePopup(): void {
+  try {
+    window.localStorage.removeItem(CADUCEUS_UPDATE_DISMISSED_KEY)
+  } catch {
+  }
+
+  $caduceusUpdateDismissedVersion.set(null)
+}
 
 export function isCaduceusDesktopHost(): boolean {
   if (typeof window === 'undefined') {
@@ -141,6 +184,8 @@ function stopInstallPoll(): void {
 }
 
 export async function installCaduceusAppUpdate(): Promise<CaduceusAppUpdateStatus | null> {
+  $caduceusUpdateInstallAttempted.set(true)
+
   if (!isCaduceusDesktopHost()) {
     return null
   }
@@ -198,7 +243,21 @@ export async function installCaduceusAppUpdate(): Promise<CaduceusAppUpdateStatu
 }
 
 if (typeof window !== 'undefined' && isCaduceusDesktopHost()) {
-  window.setTimeout(() => {
-    void refreshCaduceusAppUpdateStatus()
-  }, 6000)
+  for (const delay of BOOT_POLL_DELAYS_MS) {
+    window.setTimeout(() => {
+      const current = $caduceusAppUpdate.get().state
+
+      if (current === 'idle' || current === 'checking') {
+        void refreshCaduceusAppUpdateStatus()
+      }
+    }, delay)
+  }
+
+  window.setInterval(() => {
+    const current = $caduceusAppUpdate.get().state
+
+    if (current !== 'downloading' && current !== 'installing') {
+      void checkCaduceusAppUpdate()
+    }
+  }, PERIODIC_CHECK_INTERVAL_MS)
 }
