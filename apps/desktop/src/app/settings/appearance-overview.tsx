@@ -24,9 +24,14 @@ import {
   setCaduceusBackground
 } from '@/store/caduceus-background'
 import { openCaduceusIntro } from '@/store/caduceus-intro'
+import {
+  $caduceusTurnCompanion,
+  type CaduceusTurnCompanionSize,
+  setCaduceusTurnCompanion
+} from '@/store/caduceus-turn-companion'
 
 import { ColorModeRow } from './appearance-theme-rows'
-import { ListRow, SettingsContent } from './primitives'
+import { ListRow, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsGroup, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 import {
@@ -35,6 +40,12 @@ import {
   type SettingsPageSearchState
 } from './settings-page-search'
 import { useSettingDeepLink } from './use-setting-deep-link'
+
+const TURN_COMPANION_SIZE_OPTIONS: readonly { id: CaduceusTurnCompanionSize; label: string }[] = [
+  { id: 'compact', label: 'Compact' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'large', label: 'Large' }
+]
 
 const ids = SETTING_IDS.appearance
 
@@ -54,6 +65,7 @@ export function AppearanceOverview({
   const { t } = useI18n()
   const bg = useStore($caduceusBackground)
   const avatarPrefs = useStore($caduceusAvatarPrefs)
+  const turnCompanion = useStore($caduceusTurnCompanion)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   useSettingDeepLink('config:appearance')
@@ -323,6 +335,47 @@ export function AppearanceOverview({
                 title="Default Palette"
                 wide
               />
+            </SettingsCard>
+          </SettingsGroup>
+
+          <SettingsGroup meta="Saved locally" title="Working Bot Companion">
+            <SettingsCard>
+              <ToggleRow
+                checked={turnCompanion.enabled}
+                description="Show the active bot avatar in the left chat margin while it is thinking or streaming."
+                label="Show working bot in margin"
+                onChange={enabled => {
+                  triggerHaptic('selection')
+                  setCaduceusTurnCompanion({ enabled })
+                }}
+              />
+              {turnCompanion.enabled && (
+                <>
+                  <ListRow
+                    action={
+                      <SegmentedControl
+                        onChange={size => {
+                          triggerHaptic('selection')
+                          setCaduceusTurnCompanion({ size })
+                        }}
+                        options={TURN_COMPANION_SIZE_OPTIONS}
+                        value={turnCompanion.size}
+                      />
+                    }
+                    description="Avatar size in the active turn margin."
+                    title="Size"
+                  />
+                  <ToggleRow
+                    checked={turnCompanion.floatMotion}
+                    description="Subtle vertical breathing motion while the bot is working."
+                    label="Gentle float motion"
+                    onChange={floatMotion => {
+                      triggerHaptic('selection')
+                      setCaduceusTurnCompanion({ floatMotion })
+                    }}
+                  />
+                </>
+              )}
             </SettingsCard>
           </SettingsGroup>
 

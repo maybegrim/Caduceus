@@ -38,6 +38,12 @@ import {
   setCaduceusBackground
 } from '@/store/caduceus-background'
 import { $caduceusIntroOpen, completeCaduceusIntro, dismissCaduceusIntro } from '@/store/caduceus-intro'
+import {
+  $caduceusTurnCompanion,
+  type CaduceusTurnCompanionSize,
+  resetCaduceusTurnCompanion,
+  setCaduceusTurnCompanion
+} from '@/store/caduceus-turn-companion'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $embedMode, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
@@ -139,6 +145,7 @@ export function CaduceusCustomizeWizard() {
   const open = useStore($caduceusIntroOpen)
   const bg = useStore($caduceusBackground)
   const avatarPrefs = useStore($caduceusAvatarPrefs)
+  const turnCompanion = useStore($caduceusTurnCompanion)
   const bubbleTransparency = useStore($userBubbleTransparency)
   const zoomPercent = useStore($zoomPercent)
   const chatTextScale = useStore($chatTextScale)
@@ -236,6 +243,7 @@ export function CaduceusCustomizeWizard() {
     setMode('system')
     resetCaduceusBackground()
     resetCaduceusAvatarPrefs()
+    resetCaduceusTurnCompanion()
     setUserBubbleTransparency(0)
     setZoomPercent(100)
     setChatTextScale(110)
@@ -666,6 +674,48 @@ export function CaduceusCustomizeWizard() {
                     label={a.modelPricingTitle}
                     onChange={setShowModelPricing}
                   />
+                  <ToggleRow
+                    checked={turnCompanion.enabled}
+                    description="Show the active bot avatar in the left chat margin while it is thinking or streaming."
+                    label="Show working bot in margin"
+                    onChange={enabled => {
+                      triggerHaptic('selection')
+                      setCaduceusTurnCompanion({ enabled })
+                    }}
+                  />
+                  {turnCompanion.enabled && (
+                    <>
+                      <ListRow
+                        action={
+                          <SegmentedControl
+                            onChange={size => {
+                              triggerHaptic('selection')
+                              setCaduceusTurnCompanion({ size })
+                            }}
+                            options={
+                              [
+                                { id: 'compact', label: 'Compact' },
+                                { id: 'medium', label: 'Medium' },
+                                { id: 'large', label: 'Large' }
+                              ] as readonly { id: CaduceusTurnCompanionSize; label: string }[]
+                            }
+                            value={turnCompanion.size}
+                          />
+                        }
+                        description="Avatar size in the active turn margin."
+                        title="Size"
+                      />
+                      <ToggleRow
+                        checked={turnCompanion.floatMotion}
+                        description="Subtle vertical breathing motion while the bot is working."
+                        label="Gentle float motion"
+                        onChange={floatMotion => {
+                          triggerHaptic('selection')
+                          setCaduceusTurnCompanion({ floatMotion })
+                        }}
+                      />
+                    </>
+                  )}
                   <WizardResumeLastSessionRow />
                 </>
               )}

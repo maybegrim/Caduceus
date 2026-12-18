@@ -7,6 +7,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
+import { ActiveTurnBotCompanion } from './active-turn-bot-companion'
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
@@ -374,6 +375,19 @@ function TurnWorkSection({
   )}`
   const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
   const folded = Boolean(fold) && !open
+  const isActiveTurn = useAuiState(s => {
+    if (!s.thread.isRunning) {
+      return false
+    }
+
+    const lastId = s.thread.messages.at(-1)?.id
+
+    if (lastId && ids.includes(lastId)) {
+      return true
+    }
+
+    return ids.some(id => messageById(s.thread.messages, id)?.status?.type === 'running')
+  })
 
   const context = useMemo(
     () => (fold ? { cutoffs: fold.cutoffs, folded, lateAfter: fold.lateAfter } : null),
@@ -382,7 +396,7 @@ function TurnWorkSection({
 
   return (
     <TurnWorkFoldContext.Provider value={context}>
-      <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
+      <div className="relative flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
         {fold && (
           <TurnWorkSummary
             durationS={fold.durationS}
@@ -392,6 +406,7 @@ function TurnWorkSection({
           />
         )}
         {children}
+        <ActiveTurnBotCompanion active={isActiveTurn} />
       </div>
     </TurnWorkFoldContext.Provider>
   )
