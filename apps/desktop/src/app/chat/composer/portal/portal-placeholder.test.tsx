@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { AssistantRuntimeProvider, type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, cleanup, render, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { atom, type ReadableAtom } from 'nanostores'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -412,5 +412,39 @@ describe('PortalComposer placeholder rotation gating (HADESK-878)', () => {
 
     render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey="session-42" />)
     expect(observe).not.toHaveBeenCalled()
+  })
+
+  it('hides the placeholder immediately on typed input and restores it when emptied', () => {
+    const $messagesEmpty = atom(true)
+    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey="session-42" />)
+    const editor = view.container.querySelector<HTMLElement>('[data-slot="composer-rich-input"]')!
+
+    expect(view.container.querySelector('[data-slot="portal-composer-placeholder"]')).not.toBeNull()
+
+    editor.textContent = 'Hello'
+    fireEvent.input(editor)
+    expect(view.container.querySelector('[data-slot="portal-composer-placeholder"]')).toBeNull()
+
+    editor.innerHTML = '<br>'
+    fireEvent.input(editor)
+    expect(view.container.querySelector('[data-slot="portal-composer-placeholder"]')).not.toBeNull()
+
+    editor.textContent = ''
+    fireEvent.input(editor)
+    expect(view.container.querySelector('[data-slot="portal-composer-placeholder"]')).not.toBeNull()
+  })
+
+  it('hides the placeholder during IME composition and restores it if composition ends empty', () => {
+    const $messagesEmpty = atom(true)
+    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey="session-42" />)
+    const editor = view.container.querySelector<HTMLElement>('[data-slot="composer-rich-input"]')!
+
+    expect(view.container.querySelector('[data-slot="portal-composer-placeholder"]')).not.toBeNull()
+
+    fireEvent.compositionStart(editor)
+    expect(view.container.querySelector('[data-slot="portal-composer-placeholder"]')).toBeNull()
+
+    fireEvent.compositionEnd(editor)
+    expect(view.container.querySelector('[data-slot="portal-composer-placeholder"]')).not.toBeNull()
   })
 })

@@ -13,6 +13,7 @@ export function composerTextEdges(text: string): string {
 
   return [
     text.length === 0,
+    /[^\r\n]/.test(text),
     trimmed.length > 0,
     text === '?',
     trimmed.length > 0 && !SLASH_COMMAND_RE.test(trimmed),

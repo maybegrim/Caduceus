@@ -257,6 +257,42 @@ export class IncrementalExternalStoreRuntimeCore extends BaseAssistantRuntimeCor
   }
 }
 
+function cacheRuntimeGetState(target: unknown): void {
+  const subscribable = target as {
+    getState?: () => Record<string, unknown>
+    __caduceusCachedGetState?: boolean
+  } | null | undefined
+
+  if (!subscribable || typeof subscribable.getState !== 'function' || subscribable.__caduceusCachedGetState) {
+    return
+  }
+
+  const rawGetState = subscribable.getState.bind(subscribable)
+  let cached: Record<string, unknown> | undefined
+
+  subscribable.getState = () => {
+    const next = rawGetState()
+
+    if (cached && next && typeof next === 'object' && shallowEqual(cached, next)) {
+      return cached
+    }
+
+    cached = next
+
+    return next
+  }
+
+  subscribable.__caduceusCachedGetState = true
+}
+
+export function stabilizeAssistantRuntimeThreads(assistantRuntime: AssistantRuntime): AssistantRuntime {
+  cacheRuntimeGetState(assistantRuntime.threads)
+  cacheRuntimeGetState(assistantRuntime.thread)
+  cacheRuntimeGetState(assistantRuntime.thread?.composer)
+
+  return assistantRuntime
+}
+
 export function useIncrementalExternalStoreRuntime<T extends ThreadMessage>(
   store: ExternalStoreAdapter<T>
 ): AssistantRuntime {
@@ -280,5 +316,5 @@ export function useIncrementalExternalStoreRuntime<T extends ThreadMessage>(
     return runtime.registerModelContextProvider(modelContext)
   }, [modelContext, runtime])
 
-  return useMemo(() => new AssistantRuntimeImpl(runtime), [runtime])
+  return useMemo(() => stabilizeAssistantRuntimeThreads(new AssistantRuntimeImpl(runtime)), [runtime])
 }

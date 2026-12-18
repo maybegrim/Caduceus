@@ -1,6 +1,6 @@
 import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
@@ -15,6 +15,7 @@ import { AttachmentList } from '../attachments'
 import { COMPOSER_AREAS } from '../contrib'
 import { ModelPill } from '../model-pill'
 import { ReasoningPill } from '../reasoning-pill'
+import { composerPlainText } from '../rich-editor'
 import { type ComposerScope, useComposerScope } from '../scope'
 
 import { PortalPrimaryActions } from './portal-actions'
@@ -54,6 +55,14 @@ function DictationFeedback({ dictation }: Pick<PortalComposerProps, 'dictation'>
 }
 
 /** Pure view flags, kept out of the component so its branch count stays flat. */
+function editorHasTypedChar(editor: HTMLElement | null): boolean {
+  if (!editor) {
+    return false
+  }
+
+  return /[^\r\n]/.test(composerPlainText(editor))
+}
+
 function composerView(state: {
   attachments: number
   composing: boolean
@@ -169,9 +178,40 @@ export function PortalComposer(props: PortalComposerProps) {
   const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
   const grown = usePortalComposerExpanded(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
+  const fieldRef = useRef<HTMLDivElement | null>(null)
+  const [domHasTypedChar, setDomHasTypedChar] = useState(false)
+  const [domComposing, setDomComposing] = useState(false)
   const [touched, setTouched] = useState(false)
   const dictating = dictation.status !== 'idle'
   const { announce, region } = props
+
+  const resolveEditor = useCallback(
+    () => editorRef.current ?? fieldRef.current?.querySelector<HTMLElement>('[data-slot="composer-rich-input"]') ?? null,
+    [editorRef]
+  )
+
+  const syncDomHasTypedChar = useCallback(() => {
+    setDomHasTypedChar(editorHasTypedChar(resolveEditor()))
+  }, [resolveEditor])
+
+  useEffect(() => {
+    const editor = resolveEditor()
+    const next = editorHasTypedChar(editor)
+
+    setDomHasTypedChar(next)
+
+    if (!next || !editor || typeof MutationObserver === 'undefined') {
+      return
+    }
+
+    const observer = new MutationObserver(() => {
+      setDomHasTypedChar(editorHasTypedChar(editor))
+    })
+
+    observer.observe(editor, { characterData: true, childList: true, subtree: true })
+
+    return () => observer.disconnect()
+  }, [conversation.active, domHasTypedChar, hasTypedChar, resolveEditor, scopeKey])
 
   useEffect(() => setTouched(false), [scopeKey])
 
@@ -200,7 +240,13 @@ export function PortalComposer(props: PortalComposerProps) {
   })
 
   const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar, queued: Boolean(queued) })
+  const view = composerView({
+    attachments: attachments.length,
+    composing: composing || domComposing,
+    dictating,
+    hasTypedChar: hasTypedChar || domHasTypedChar,
+    queued: Boolean(queued)
+  })
   const placeholder = useCyclingPlaceholder({
     agent,
     scopeKey,
@@ -264,9 +310,21 @@ export function PortalComposer(props: PortalComposerProps) {
         </div>
       <div
         className={cn('portal-composer-field')}
-        onInputCapture={() => setTouched(true)}
+        onCompositionEndCapture={() => {
+          setDomComposing(false)
+          syncDomHasTypedChar()
+        }}
+        onCompositionStartCapture={() => {
+          setTouched(true)
+          setDomComposing(true)
+        }}
+        onInputCapture={() => {
+          setTouched(true)
+          syncDomHasTypedChar()
+        }}
         onKeyDownCapture={() => setTouched(true)}
         onPointerDownCapture={() => setTouched(true)}
+        ref={fieldRef}
       >
         {input}
         {view.showPlaceholder && <PortalPlaceholder {...placeholder} />}

@@ -10,6 +10,7 @@ import { useMemo } from 'react'
 
 import { ToolFallback, ToolGroupSlot, ToolRecordViewContext } from '@/components/assistant-ui/tool/fallback'
 import { useI18n } from '@/i18n'
+import { stabilizeAssistantRuntimeThreads } from '@/lib/incremental-external-store-runtime'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -77,7 +78,9 @@ interface ToolRecordRowsProps {
 function ToolRecordThread({ id, omitted, records }: ToolRecordRowsProps) {
   const { t } = useI18n()
   const messages = useMemo(() => [recordMessage(id, records)], [id, records])
-  const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: false, onNew: async () => {} })
+  const runtime = stabilizeAssistantRuntimeThreads(
+    useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: false, onNew: async () => {} })
+  )
 
   return (
     // The thread-content slot carries the chat's tool-row styling (the redesigned shell scopes it there);

@@ -873,7 +873,10 @@
   content: attr(data-placeholder) !important;
 }
 
-:root[data-shell='portal'] .portal-composer-field:has([data-prompt-suggestion]) [data-slot='portal-composer-placeholder'] {
+:root[data-shell='portal'] .portal-composer-field:has([data-prompt-suggestion]) [data-slot='portal-composer-placeholder'],
+:root[data-shell='portal']
+  .portal-composer-field:has([data-slot='composer-rich-input']:not(:empty):not([data-empty]))
+  [data-slot='portal-composer-placeholder'] {
   display: none;
 }
 
