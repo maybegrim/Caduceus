@@ -1743,4 +1743,29 @@ describe('ClarifyTool one-entry batch hydration', () => {
       })
     })
   })
+
+  it('stacks settled question and long custom answer vertically instead of crushing the question', () => {
+    const longQuestion =
+      'Uninstall completely? The app, its 2.8 GB of app data, and the 1.7 GB workspace folder would all go.'
+    const longAnswer =
+      'Everything from the app install can be removed, but do not touch any repositories in my documents folder.'
+    const { container } = renderClarify(
+      <ClarifyTool
+        {...settledClarifyProps(
+          { questions: [{ question: longQuestion }] },
+          JSON.stringify({
+            outcome: 'submitted',
+            responses: [{ question: longQuestion, status: 'answered', user_response: longAnswer }]
+          }),
+          'call-settled-vertical-stack'
+        )}
+      />
+    )
+
+    const row = container.querySelector('[data-clarify-settled-row]')
+    expect(row).not.toBeNull()
+    expect(row?.className).toContain('flex-col')
+    expect(row?.textContent).toContain(longQuestion)
+    expect(row?.querySelector('[data-clarify-answer]')?.textContent).toContain(longAnswer)
+  })
 })

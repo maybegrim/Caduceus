@@ -33,22 +33,29 @@ export function ClarifyToolSettled(props: ToolCallMessagePartProps) {
         const blank = !answer.trim()
 
         return (
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1" key={`${index}-${row.question ?? ''}`}>
+          <div
+            className={cn(
+              'flex flex-col items-start gap-1.5',
+              index > 0 && 'border-t border-black/[0.06] pt-2 dark:border-white/[0.06]'
+            )}
+            data-clarify-settled-row=""
+            key={`${index}-${row.question ?? ''}`}
+          >
             {row.question ? (
-              <span className="min-w-0 flex-1 whitespace-pre-wrap text-[0.8125rem] font-medium leading-snug text-(--ui-text-secondary)">
+              <span className="w-full whitespace-pre-wrap wrap-anywhere text-[0.8125rem] font-medium leading-snug text-(--ui-text-secondary)">
                 {row.question}
               </span>
             ) : null}
             <p
               className={cn(
-                'inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[0.75rem] leading-snug',
+                'inline-flex max-w-full items-start gap-1.5 rounded-md px-2.5 py-1 text-[0.75rem] leading-snug',
                 blank
                   ? 'bg-black/[0.04] italic text-(--ui-text-tertiary) dark:bg-white/[0.05]'
                   : 'bg-black/[0.05] font-medium text-(--ui-text-primary) dark:bg-white/[0.08]'
               )}
               data-clarify-answer=""
             >
-              {!blank ? <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-ds-success" /> : null}
+              {!blank ? <CheckCircle2 aria-hidden className="mt-[1px] size-3.5 shrink-0 text-ds-success" /> : null}
               <span className="whitespace-pre-wrap wrap-anywhere">
                 {blank ? (row.unanswered && !cancelled ? copy.noAnswer : copy.skipped) : answer}
               </span>

@@ -134,7 +134,7 @@ function CardQuestionBlock({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="grid min-w-0 flex-1 gap-1">
-          <span className="whitespace-pre-wrap text-[0.9375rem] font-semibold leading-snug text-(--ui-text-primary)">
+          <span className="whitespace-pre-wrap wrap-anywhere text-[0.9375rem] font-semibold leading-snug text-(--ui-text-primary)">
             {question.question}
           </span>
           {choices.length > 0 ? (
