@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type DragEvent, useState } from 'react'
+import { type DragEvent, memo, useMemo, useState } from 'react'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
 import {
@@ -58,7 +58,10 @@ interface HermesBotPinnedShelfProps {
   sessionsByAgent: ReadonlyMap<string, SessionInfo[]>
 }
 
-export function HermesBotPinnedShelf({ agents, sessionsByAgent }: HermesBotPinnedShelfProps) {
+export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
+  agents,
+  sessionsByAgent
+}: HermesBotPinnedShelfProps) {
   const roster = useStore($lastRoster)
   const profiles = useStore($profiles)
   const botMetaMap = useStore($botMeta)
@@ -70,9 +73,9 @@ export function HermesBotPinnedShelf({ agents, sessionsByAgent }: HermesBotPinne
   const [shelfDropActive, setShelfDropActive] = useState(false)
   const [tileDropTarget, setTileDropTarget] = useState<{ key: string; side: 'before' | 'after' } | null>(null)
 
-  const sortedAgents = sortPinnedAgents(agents, pinnedOrder)
-  const sortedKeys = sortedAgents.map(agent => agentKey(agent))
-  const pinnedKeySet = new Set(sortedKeys)
+  const sortedAgents = useMemo(() => sortPinnedAgents(agents, pinnedOrder), [agents, pinnedOrder])
+  const sortedKeys = useMemo(() => sortedAgents.map(agent => agentKey(agent)), [sortedAgents])
+  const pinnedKeySet = useMemo(() => new Set(sortedKeys), [sortedKeys])
 
   const selectedKey = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $openBotChat], () => {
     const focused = $focusedStoredSessionId.get()
@@ -389,4 +392,4 @@ export function HermesBotPinnedShelf({ agents, sessionsByAgent }: HermesBotPinne
       </div>
     </section>
   )
-}
+})

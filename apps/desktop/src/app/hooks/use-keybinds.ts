@@ -102,6 +102,7 @@ import {
   setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { reopenLastClosedTile } from '@/store/session-states'
 import {
@@ -132,6 +133,7 @@ import {
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
+import { startSimplifiedAgentSession } from '../chat/sidebar/simplified-new-session-model'
 import { openSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
@@ -435,6 +437,18 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
       // below — the chord is never swallowed by a sidebar that cannot service it.
       if (requestSimplifiedNewSession()) { return }
+      const focusedOwner = $focusedAgentOwner.get()
+
+      if (focusedOwner?.profile) {
+        startSimplifiedAgentSession({
+          connectionId: focusedOwner.connectionId ?? null,
+          profile: focusedOwner.profile,
+          targetProfile: focusedOwner.profile
+        })
+        window.dispatchEvent(new CustomEvent('hermes:new-session-shortcut'))
+
+        return
+      }
       // Match the sidebar New Session button. A plain keyboard new chat should
       // target the current live profile, not a stale per-profile quick-create
       // selection from a prior action.

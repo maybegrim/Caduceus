@@ -108,8 +108,6 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const pageHasNavToggle = useStore($pageHasNavToggle)
-  const pinnedBotHasThreads = usePinnedBotTopBarHasThreads()
-  const canonicalBotChat = useActiveSessionIsCanonicalBotChat()
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
@@ -121,6 +119,9 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         workspaceIsPage: page
       })
     : 'standard'
+  const watchConversationTopBar = zoneKind === 'conversation' && advanced
+  const pinnedBotHasThreads = usePinnedBotTopBarHasThreads(watchConversationTopBar)
+  const canonicalBotChat = useActiveSessionIsCanonicalBotChat(watchConversationTopBar)
 
   const toOverflowEntries = (): OverflowTabEntry[] =>
     options.shown.map(id => {

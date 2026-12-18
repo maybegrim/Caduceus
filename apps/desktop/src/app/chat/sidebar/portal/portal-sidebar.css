@@ -1618,72 +1618,30 @@ button.portal-section-title:hover {
 /* ── Agent cards (item 16292:15592): the colour tile, name over a mono second line, the caret ──── */
 
 .portal-sidebar [data-slot='agent-heading'] {
-  --portal-agent-card-fill: var(--portal-sidebar-agent-fill);
-  --portal-agent-card-rule: var(--portal-sidebar-agent-rule);
-  --portal-agent-card-hover: transparent;
-  /* The card's own layers, named so the CRT texture (below) can dodge into an identical ground
-     inside its own paint rather than into a compositor backdrop it does not own. The fill is now an
-     IMAGE layer (a gradient in Portal dark, HADESK-861), so it joins the ground unwrapped: wrapping
-     it in `linear-gradient(var(--portal-agent-card-fill), …)` would nest a gradient inside a
-     gradient and invalidate the whole declaration. The hover wash stays wrapped because it is a
-     plain colour, and the sidebar's opaque colour stays the dodge's floor: a dodge over a
-     see-through backdrop leaves the raw texture showing (grey metal in light). */
-  --portal-agent-card-ground:
-    linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)), var(--portal-agent-card-fill),
-    var(--portal-sidebar-background);
-
   position: relative;
   display: flex;
-  isolation: isolate;
   overflow: hidden;
   align-items: center;
   gap: 0.125rem;
   padding: var(--portal-sidebar-agent-pad-block) calc(var(--portal-sidebar-agent-pad-end) - 0.5rem)
     var(--portal-sidebar-agent-pad-block) var(--portal-sidebar-agent-pad-start);
   border-radius: var(--portal-sidebar-agent-radius);
-  background: var(--portal-agent-card-ground);
-  box-shadow: var(--portal-sidebar-agent-shadow);
-  /* The card's 1px rule (HADESK-554) is an inset outline: outlines paint above the card's content,
-     where an inset box-shadow paints under the CRT texture's ::before and vanishes. */
-  outline: 1px solid var(--portal-agent-card-rule);
-  outline-offset: -1px;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
 }
 
-/* The CRT texture (Nous / Wallpaper / CRT / Dark, 16292:15600; HADESK-549) cover-fits the card so
-   widening the sidebar never leaves blank side bands. The dodge is this pseudo's own `background-blend-mode` over a copy of the
-   card's ground: a `mix-blend-mode` layer instead takes its backdrop from the compositor, and when
-   the card's collapse/expand animation promotes a layer inside the isolated heading (its `will-change`
-   caret, its WAAPI outline and height) the backdrop can drop for a frame — that frame paints the raw
-   texture, the dark brushed-metal flash seen on the agent card in light mode. Both sides of a
-   `background-blend-mode` live in one paint, so no frame can lose its ground. */
-.portal-sidebar [data-slot='agent-heading']::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background:
-    url('../../../../assets/sidebar-agent-crt.avif') center / cover no-repeat,
-    var(--portal-agent-card-ground);
-  background-blend-mode: color-dodge, normal, normal, normal;
-  opacity: var(--portal-sidebar-agent-texture-opacity);
-  pointer-events: none;
+.portal-sidebar [data-slot='agent-heading']::before,
+.portal-sidebar .portal-agent-outline {
+  display: none;
 }
 
 .portal-sidebar [data-slot='agent-heading'][data-active-agent] {
-  --portal-agent-card-fill: var(--portal-sidebar-agent-fill-open);
-  --portal-agent-card-rule: var(--portal-sidebar-agent-rule-open);
-}
-
-/* HADESK-861 "After B": an agent whose own Bot Chat is the focused tab wears the deeper solid Bot
-   Mode cobalt, so the card reads differently from the open-chat Brand Tint above. Driven directly
-   from SimplifiedBotChatRow's aria-current="page" rather than duplicating store subscriptions. */
-.portal-sidebar [data-slot='agent-heading'][data-active-agent]:has(> .portal-agent-chat[aria-current='page']) {
-  --portal-agent-card-fill: var(--portal-sidebar-agent-fill-bot);
-  --portal-agent-card-rule: var(--portal-sidebar-agent-rule-bot);
+  background: var(--portal-surface-selected);
 }
 
 .portal-sidebar [data-slot='agent-heading']:hover {
-  --portal-agent-card-hover: var(--portal-sidebar-agent-hover);
+  background: var(--portal-surface-row-hover);
 }
 
 .portal-sidebar [data-slot='agent-heading']:has(.portal-agent-chat:focus-visible) {
@@ -3514,25 +3472,6 @@ button.portal-section-title:hover {
 
 .portal-sidebar [data-slot='agent-section'][data-single-machine='true'] [data-slot='gateway-heading'] {
   display: none;
-}
-
-.portal-sidebar [data-slot='agent-heading'] {
-  outline: none;
-  box-shadow: none;
-  background: transparent;
-}
-
-.portal-sidebar [data-slot='agent-heading']::before,
-.portal-sidebar .portal-agent-outline {
-  display: none;
-}
-
-.portal-sidebar [data-slot='agent-heading']:hover {
-  background: var(--portal-surface-row-hover);
-}
-
-.portal-sidebar [data-slot='agent-heading'][data-active-agent] {
-  background: var(--portal-surface-selected);
 }
 
 .hb-bot-list-flat {

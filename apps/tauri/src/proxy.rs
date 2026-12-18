@@ -8,13 +8,16 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::Router;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{stream, SinkExt, StreamExt};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::Manager;
+use tauri_plugin_opener::OpenerExt;
 use tokio::net::TcpListener;
+use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as TungWsMessage;
@@ -23,7 +26,10 @@ use url::Url;
 const MAX_BATCH_BODY_BYTES: usize = 8 * 1024;
 const MAX_BATCH_TICKETS: usize = 64;
 const MAX_API_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CONTROL_BODY_BYTES: usize = 4 * 1024;
 const TICKET_TTL_SECONDS: u32 = 30;
+const FANOUT_CONCURRENCY: usize = 8;
+const PROFILES_CACHE_TTL: Duration = Duration::from_secs(8);
 pub const DEFAULT_PROXY_PORT: u16 = 19420;
 const FALLBACK_PROXY_PORT_END: u16 = 19429;
 
@@ -41,6 +47,7 @@ pub struct ProxyConfig {
 struct ProxyState {
     config: ProxyConfig,
     http_client: reqwest::Client,
+    profiles_cache: Arc<RwLock<Option<(Instant, Vec<String>)>>>,
 }
 
 async fn bind_loopback_listener(preferred_ports: &[u16]) -> Result<TcpListener, String> {
@@ -81,6 +88,7 @@ async fn start_proxy_with_ports(
     let state = Arc::new(ProxyState {
         config,
         http_client,
+        profiles_cache: Arc::new(RwLock::new(None)),
     });
 
     let app = Router::new()
@@ -92,6 +100,8 @@ async fn start_proxy_with_ports(
         )
         .route("/__hermesbot/window/close", post(handle_window_close))
         .route("/__hermesbot/window/state", get(handle_window_state))
+        .route("/__hermesbot/open-external", post(handle_open_external))
+        .route("/__hermesbot/reveal-logs", post(handle_reveal_logs))
         .route("/__hermesbot/app/update/status", get(handle_app_update_status))
         .route("/__hermesbot/app/update/check", post(handle_app_update_check))
         .route(
@@ -207,10 +217,92 @@ async fn handle_app_update_install(State(state): State<Arc<ProxyState>>) -> Resp
     json_ok(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({})))
 }
 
+#[derive(Debug, Deserialize)]
+struct OpenExternalBody {
+    url: String,
+}
+
+pub fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL must not be empty".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "Invalid URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
+        return Err("Unsupported URL scheme".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
+fn resolve_hermes_logs_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HERMES_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            #[cfg(windows)]
+            {
+                std::env::var_os("LOCALAPPDATA")
+                    .filter(|v| !v.is_empty())
+                    .map(|base| PathBuf::from(base).join("hermes"))
+            }
+            #[cfg(not(windows))]
+            {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|base| PathBuf::from(base).join(".hermes"))
+            }
+        })?;
+    let logs = home.join("logs");
+    if logs.exists() {
+        Some(logs)
+    } else {
+        Some(home)
+    }
+}
+
+async fn handle_open_external(State(state): State<Arc<ProxyState>>, body: Body) -> Response {
+    let raw = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+    let parsed: OpenExternalBody = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload"),
+    };
+    let safe_url = match validate_external_url(&parsed.url) {
+        Ok(u) => u,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e),
+    };
+    if let Some(app) = state.config.app_handle.as_ref().and_then(|slot| slot.get()) {
+        if let Err(e) = app.opener().open_url(&safe_url, None::<&str>) {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        }
+    }
+    json_ok(serde_json::json!({ "ok": true }))
+}
+
+async fn handle_reveal_logs(State(state): State<Arc<ProxyState>>) -> Response {
+    let Some(target) = resolve_hermes_logs_dir() else {
+        return json_error(StatusCode::NOT_FOUND, "Could not resolve Hermes home directory");
+    };
+    if let Some(app) = state.config.app_handle.as_ref().and_then(|slot| slot.get()) {
+        if let Err(e) = app
+            .opener()
+            .open_path(target.to_string_lossy().as_ref(), None::<&str>)
+        {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        }
+    }
+    json_ok(serde_json::json!({
+        "ok": true,
+        "path": target.to_string_lossy(),
+    }))
+}
+
 pub fn inject_bootstrap_html(html: &str, session_token: &str) -> String {
     let quoted_token = serde_json::to_string(session_token).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
-        "<script>window.__HERMES_UI_SURFACE__=\"webapp\";window.__HERMES_BASE_PATH__=\"\";window.__HERMES_AUTH_REQUIRED__=false;window.__HERMES_DASHBOARD_PROFILE__=\"default\";window.__HERMESBOT_FRAMELESS__=true;window.__HERMESBOT_WINDOW__={{startDrag:()=>fetch('/__hermesbot/window/start-drag',{{method:'POST'}}),minimize:()=>fetch('/__hermesbot/window/minimize',{{method:'POST'}}),toggleMaximize:()=>fetch('/__hermesbot/window/toggle-maximize',{{method:'POST'}}).then(r=>r.json()),close:()=>fetch('/__hermesbot/window/close',{{method:'POST'}}),getState:()=>fetch('/__hermesbot/window/state').then(r=>r.json())}};try{{sessionStorage.setItem(\"hermes.webapp.session.v1:\"+JSON.stringify([location.origin,\"\"]),{});}}catch(e){{}}(function(){{var skip='button,a,input,textarea,select,[role=\"button\"],[contenteditable],[data-no-drag]';document.addEventListener('mousedown',function(e){{if(e.button!==0)return;var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.startDrag();}});document.addEventListener('dblclick',function(e){{var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.toggleMaximize();}});}})();</script>",
+        "<script>window.__HERMES_UI_SURFACE__=\"webapp\";window.__HERMES_BASE_PATH__=\"\";window.__HERMES_AUTH_REQUIRED__=false;window.__HERMES_DASHBOARD_PROFILE__=\"default\";window.__HERMESBOT_FRAMELESS__=true;window.__HERMESBOT_WINDOW__={{startDrag:()=>fetch('/__hermesbot/window/start-drag',{{method:'POST'}}),minimize:()=>fetch('/__hermesbot/window/minimize',{{method:'POST'}}),toggleMaximize:()=>fetch('/__hermesbot/window/toggle-maximize',{{method:'POST'}}).then(r=>r.json()),close:()=>fetch('/__hermesbot/window/close',{{method:'POST'}}),getState:()=>fetch('/__hermesbot/window/state').then(r=>r.json()),openExternal:(url)=>fetch('/__hermesbot/open-external',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{url}})}}).then(r=>r.json()),revealLogs:()=>fetch('/__hermesbot/reveal-logs',{{method:'POST'}}).then(r=>r.json())}};try{{sessionStorage.setItem(\"hermes.webapp.session.v1:\"+JSON.stringify([location.origin,\"\"]),{});}}catch(e){{}}(function(){{var skip='button,a,input,textarea,select,[role=\"button\"],[contenteditable],[data-no-drag]';document.addEventListener('mousedown',function(e){{if(e.button!==0)return;var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.startDrag();}});document.addEventListener('dblclick',function(e){{var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.toggleMaximize();}});}})();</script>",
         quoted_token
     );
 
@@ -498,6 +590,7 @@ fn merge_sidebar_responses(
 async fn fetch_gateway_json(
     state: &ProxyState,
     api_origin: &str,
+    gw_host: &str,
     path_and_query: &str,
     profile: Option<&str>,
 ) -> Result<serde_json::Value, String> {
@@ -506,17 +599,11 @@ async fn fetch_gateway_json(
         .gateway
         .mint_ticket("native-http", profile, None)
         .await?;
-    let origin = Url::parse(api_origin).map_err(|e| e.to_string())?;
-    let gw_host = format!(
-        "{}:{}",
-        origin.host_str().unwrap_or("127.0.0.1"),
-        origin.port_or_known_default().unwrap_or(80)
-    );
     let url = format!("{}{}", api_origin, path_and_query);
     let resp = state
         .http_client
         .get(&url)
-        .header("host", &gw_host)
+        .header("host", gw_host)
         .header("x-hermes-gateway-ticket", &ticket)
         .send()
         .await
@@ -529,9 +616,21 @@ async fn fetch_gateway_json(
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
-async fn list_gateway_profiles(state: &ProxyState, api_origin: &str) -> Vec<String> {
+async fn list_gateway_profiles(
+    state: &ProxyState,
+    api_origin: &str,
+    gw_host: &str,
+) -> Vec<String> {
+    {
+        let guard = state.profiles_cache.read().await;
+        if let Some((cached_at, names)) = guard.as_ref() {
+            if cached_at.elapsed() < PROFILES_CACHE_TTL {
+                return names.clone();
+            }
+        }
+    }
     let fallback = vec!["default".to_string()];
-    let Ok(val) = fetch_gateway_json(state, api_origin, "/api/profiles", None).await else {
+    let Ok(val) = fetch_gateway_json(state, api_origin, gw_host, "/api/profiles", None).await else {
         return fallback;
     };
     let arr = val
@@ -546,35 +645,54 @@ async fn list_gateway_profiles(state: &ProxyState, api_origin: &str) -> Vec<Stri
         .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(ToString::to_string))
         .filter(|n| !n.is_empty())
         .collect();
-    if names.is_empty() {
-        fallback
-    } else {
-        names
-    }
+    let resolved = if names.is_empty() { fallback } else { names };
+    let mut guard = state.profiles_cache.write().await;
+    *guard = Some((Instant::now(), resolved.clone()));
+    resolved
 }
 
 async fn handle_all_profiles_sidebar(
     state: Arc<ProxyState>,
     api_origin: &str,
+    gw_host: &str,
     query: Option<&str>,
 ) -> Response {
-    let profiles = list_gateway_profiles(&state, api_origin).await;
+    let profiles = list_gateway_profiles(&state, api_origin, gw_host).await;
     let recents_limit = parse_limit(query, "recents_limit", 20);
     let cron_limit = parse_limit(query, "cron_limit", 50);
     let messaging_limit = parse_limit(query, "messaging_limit", 100);
     let has_profile_param = query_param(query, "profile").is_some();
 
-    let mut reads = Vec::with_capacity(profiles.len());
-    for profile in profiles {
-        let qs = if has_profile_param {
-            rewrite_query_params(query, &[("recents_profile", &profile), ("profile", &profile)])
-        } else {
-            rewrite_query_params(query, &[("recents_profile", &profile)])
-        };
-        let path_and_query = format!("/api/profiles/sessions/sidebar?{}", qs);
-        let res = fetch_gateway_json(&state, api_origin, &path_and_query, Some(&profile)).await;
-        reads.push((profile, res));
-    }
+    let reads: Vec<(String, Result<serde_json::Value, String>)> = stream::iter(profiles)
+        .map(|profile| {
+            let state = state.clone();
+            let api_origin = api_origin.to_string();
+            let gw_host = gw_host.to_string();
+            let query = query.map(ToString::to_string);
+            async move {
+                let qs = if has_profile_param {
+                    rewrite_query_params(
+                        query.as_deref(),
+                        &[("recents_profile", &profile), ("profile", &profile)],
+                    )
+                } else {
+                    rewrite_query_params(query.as_deref(), &[("recents_profile", &profile)])
+                };
+                let path_and_query = format!("/api/profiles/sessions/sidebar?{}", qs);
+                let res = fetch_gateway_json(
+                    &state,
+                    &api_origin,
+                    &gw_host,
+                    &path_and_query,
+                    Some(&profile),
+                )
+                .await;
+                (profile, res)
+            }
+        })
+        .buffer_unordered(FANOUT_CONCURRENCY)
+        .collect()
+        .await;
 
     json_ok(merge_sidebar_responses(
         reads,
@@ -587,13 +705,38 @@ async fn handle_all_profiles_sidebar(
 async fn handle_all_profiles_sessions(
     state: Arc<ProxyState>,
     api_origin: &str,
+    gw_host: &str,
     query: Option<&str>,
 ) -> Response {
-    let profiles = list_gateway_profiles(&state, api_origin).await;
+    let profiles = list_gateway_profiles(&state, api_origin, gw_host).await;
     let limit = parse_limit(query, "limit", 50);
     let offset = query_param(query, "offset")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
+
+    let reads: Vec<(String, Result<serde_json::Value, String>)> = stream::iter(profiles)
+        .map(|profile| {
+            let state = state.clone();
+            let api_origin = api_origin.to_string();
+            let gw_host = gw_host.to_string();
+            let query = query.map(ToString::to_string);
+            async move {
+                let qs = rewrite_query_params(query.as_deref(), &[("profile", &profile)]);
+                let path_and_query = format!("/api/profiles/sessions?{}", qs);
+                let res = fetch_gateway_json(
+                    &state,
+                    &api_origin,
+                    &gw_host,
+                    &path_and_query,
+                    Some(&profile),
+                )
+                .await;
+                (profile, res)
+            }
+        })
+        .buffer_unordered(FANOUT_CONCURRENCY)
+        .collect()
+        .await;
 
     let mut rows: Vec<serde_json::Value> = Vec::new();
     let mut profile_totals = serde_json::Map::new();
@@ -601,10 +744,8 @@ async fn handle_all_profiles_sessions(
     let mut errors: Vec<serde_json::Value> = Vec::new();
     let mut storage = serde_json::Map::new();
 
-    for profile in profiles {
-        let qs = rewrite_query_params(query, &[("profile", &profile)]);
-        let path_and_query = format!("/api/profiles/sessions?{}", qs);
-        match fetch_gateway_json(&state, api_origin, &path_and_query, Some(&profile)).await {
+    for (profile, res) in reads {
+        match res {
             Err(err) => {
                 errors.push(serde_json::json!({ "profile": profile, "error": err }));
             }
@@ -648,15 +789,37 @@ async fn handle_all_profiles_sessions(
 async fn handle_all_profiles_cron_jobs(
     state: Arc<ProxyState>,
     api_origin: &str,
+    gw_host: &str,
     query: Option<&str>,
 ) -> Response {
-    let profiles = list_gateway_profiles(&state, api_origin).await;
-    let mut jobs: Vec<serde_json::Value> = Vec::new();
+    let profiles = list_gateway_profiles(&state, api_origin, gw_host).await;
 
-    for profile in profiles {
-        let qs = rewrite_query_params(query, &[("profile", &profile)]);
-        let path_and_query = format!("/api/cron/jobs?{}", qs);
-        if let Ok(data) = fetch_gateway_json(&state, api_origin, &path_and_query, Some(&profile)).await {
+    let reads: Vec<Result<serde_json::Value, String>> = stream::iter(profiles)
+        .map(|profile| {
+            let state = state.clone();
+            let api_origin = api_origin.to_string();
+            let gw_host = gw_host.to_string();
+            let query = query.map(ToString::to_string);
+            async move {
+                let qs = rewrite_query_params(query.as_deref(), &[("profile", &profile)]);
+                let path_and_query = format!("/api/cron/jobs?{}", qs);
+                fetch_gateway_json(
+                    &state,
+                    &api_origin,
+                    &gw_host,
+                    &path_and_query,
+                    Some(&profile),
+                )
+                .await
+            }
+        })
+        .buffer_unordered(FANOUT_CONCURRENCY)
+        .collect()
+        .await;
+
+    let mut jobs: Vec<serde_json::Value> = Vec::new();
+    for res in reads {
+        if let Ok(data) = res {
             if let Some(arr) = data.get("jobs").and_then(|v| v.as_array()) {
                 jobs.extend(arr.iter().cloned());
             } else if let Some(arr) = data.as_array() {
@@ -734,32 +897,48 @@ async fn handle_socket_ticket(
                     return json_error(StatusCode::BAD_REQUEST, "Invalid batch ticket payload");
                 };
 
-                let mut tickets = Vec::with_capacity(names.len());
+                let mut specs: Vec<(String, String, Option<String>, Option<String>)> =
+                    Vec::with_capacity(names.len());
                 for name in names {
                     let Some((purpose, scope)) = socket_ticket_target(&name) else {
                         return json_error(StatusCode::BAD_REQUEST, "Unknown socket");
                     };
                     let target_profile = if name == "gateway" || name.is_empty() {
-                        profile
+                        profile.map(ToString::to_string)
                     } else {
                         None
                     };
-                    match state
-                        .config
-                        .gateway
-                        .mint_ticket(purpose, target_profile, scope)
-                        .await
-                    {
-                        Ok(ticket) => {
-                            tickets.push(serde_json::json!({
+                    specs.push((
+                        name,
+                        purpose.to_string(),
+                        scope.map(ToString::to_string),
+                        target_profile,
+                    ));
+                }
+
+                let results: Vec<Result<serde_json::Value, String>> = stream::iter(specs)
+                    .map(|(name, purpose, scope, target_profile)| {
+                        let gateway = state.config.gateway.clone();
+                        async move {
+                            let ticket = gateway
+                                .mint_ticket(&purpose, target_profile.as_deref(), scope.as_deref())
+                                .await?;
+                            Ok(serde_json::json!({
                                 "socket": name,
                                 "ticket": ticket,
                                 "ttl_seconds": TICKET_TTL_SECONDS,
-                            }));
+                            }))
                         }
-                        Err(e) => {
-                            return json_error(StatusCode::BAD_GATEWAY, &e);
-                        }
+                    })
+                    .buffered(FANOUT_CONCURRENCY)
+                    .collect()
+                    .await;
+
+                let mut tickets = Vec::with_capacity(results.len());
+                for res in results {
+                    match res {
+                        Ok(item) => tickets.push(item),
+                        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
                     }
                 }
                 return json_ok(serde_json::json!({
@@ -815,24 +994,45 @@ async fn handle_api(State(state): State<Arc<ProxyState>>, req: Request) -> Respo
 }
 
 async fn handle_api_http(state: Arc<ProxyState>, req: Request) -> Response {
-    let endpoint = match state.config.gateway.ensure().await {
+    let cached = match state.config.gateway.ensure_cached().await {
         Ok(ep) => ep,
         Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
     };
+    let endpoint = &cached.endpoint;
+    let gw_host = &cached.gw_host;
 
     let method = req.method().clone();
     let uri = req.uri().clone();
     let path = uri.path().to_string();
     let query = uri.query().map(ToString::to_string);
 
+    if matches!(method, Method::POST | Method::PATCH | Method::DELETE)
+        && path.starts_with("/api/profiles")
+    {
+        *state.profiles_cache.write().await = None;
+    }
+
     if is_all_profiles_sidebar(&path, query.as_deref(), &method) {
-        return handle_all_profiles_sidebar(state, &endpoint.api_origin, query.as_deref()).await;
+        return handle_all_profiles_sidebar(state, &endpoint.api_origin, gw_host, query.as_deref())
+            .await;
     }
     if is_all_profiles_sessions(&path, query.as_deref(), &method) {
-        return handle_all_profiles_sessions(state, &endpoint.api_origin, query.as_deref()).await;
+        return handle_all_profiles_sessions(
+            state,
+            &endpoint.api_origin,
+            gw_host,
+            query.as_deref(),
+        )
+        .await;
     }
     if is_all_profiles_cron_jobs(&path, query.as_deref(), &method) {
-        return handle_all_profiles_cron_jobs(state, &endpoint.api_origin, query.as_deref()).await;
+        return handle_all_profiles_cron_jobs(
+            state,
+            &endpoint.api_origin,
+            gw_host,
+            query.as_deref(),
+        )
+        .await;
     }
 
     let req_headers = req.headers().clone();
@@ -878,15 +1078,6 @@ async fn handle_api_http(state: Arc<ProxyState>, req: Request) -> Response {
         Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
     };
 
-    let origin = match Url::parse(&endpoint.api_origin) {
-        Ok(u) => u,
-        Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e.to_string()),
-    };
-    let gw_host = format!(
-        "{}:{}",
-        origin.host_str().unwrap_or("127.0.0.1"),
-        origin.port_or_known_default().unwrap_or(80)
-    );
     let target_url = match &query {
         Some(q) => format!("{}{}?{}", endpoint.api_origin, path, q),
         None => format!("{}{}", endpoint.api_origin, path),
@@ -908,7 +1099,7 @@ async fn handle_api_http(state: Arc<ProxyState>, req: Request) -> Response {
             }
         }
     }
-    upstream = upstream.header("host", &gw_host);
+    upstream = upstream.header("host", gw_host.as_str());
     upstream = upstream.header("x-hermes-gateway-ticket", &ticket);
     if !body_bytes.is_empty() {
         upstream = upstream.body(body_bytes);
@@ -930,10 +1121,12 @@ async fn handle_api_ws(
     ws_upgrade: WebSocketUpgrade,
     req: Request,
 ) -> Response {
-    let endpoint = match state.config.gateway.ensure().await {
+    let cached = match state.config.gateway.ensure_cached().await {
         Ok(ep) => ep,
         Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
     };
+    let endpoint = &cached.endpoint;
+    let gw_host = &cached.gw_host;
 
     let path = req.uri().path().to_string();
     let mut query_pairs: Vec<(String, String)> = req
@@ -1003,17 +1196,6 @@ async fn handle_api_ws(
         format!("?{}", ser.finish())
     };
     let upstream_url = format!("{}{}{}", ws_origin, path, encoded_query);
-
-    let gw_host = Url::parse(&endpoint.api_origin)
-        .ok()
-        .map(|u| {
-            format!(
-                "{}:{}",
-                u.host_str().unwrap_or("127.0.0.1"),
-                u.port_or_known_default().unwrap_or(80)
-            )
-        })
-        .unwrap_or_else(|| "127.0.0.1".to_string());
 
     let mut client_req = match upstream_url.into_client_request() {
         Ok(r) => r,
@@ -1255,6 +1437,14 @@ fn is_missing_static_asset(asset_key: &str) -> bool {
     )
 }
 
+pub fn static_cache_control(asset_key: &str) -> &'static str {
+    if asset_key.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=3600"
+    }
+}
+
 fn looks_like_html_fallback(bytes: &[u8]) -> bool {
     let prefix = std::str::from_utf8(&bytes[..bytes.len().min(64)])
         .unwrap_or("")
@@ -1281,6 +1471,7 @@ async fn handle_static(state: Arc<ProxyState>, req: Request) -> Response {
                         return Response::builder()
                             .status(StatusCode::OK)
                             .header(CONTENT_TYPE, mime)
+                            .header(CACHE_CONTROL, static_cache_control(&asset_key))
                             .body(Body::from(bytes))
                             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
                     }
@@ -1338,6 +1529,7 @@ async fn handle_static(state: Arc<ProxyState>, req: Request) -> Response {
             return Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, mime)
+                .header(CACHE_CONTROL, static_cache_control(&asset_key))
                 .body(Body::from(asset.bytes))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
@@ -1506,6 +1698,8 @@ mod tests {
         assert!(out.contains("window.__HERMES_DASHBOARD_PROFILE__=\"default\""));
         assert!(out.contains("window.__HERMESBOT_FRAMELESS__=true"));
         assert!(out.contains("window.__HERMESBOT_WINDOW__="));
+        assert!(out.contains("openExternal:"));
+        assert!(out.contains("revealLogs:"));
         assert!(out.contains("data-tauri-drag-region"));
         assert!(out.contains("hermes.webapp.session.v1:"));
         assert!(out.contains("\"tok-123\""));
@@ -1677,5 +1871,32 @@ mod tests {
         assert_eq!(embedded_asset_key(&spa), "settings/appearance");
         assert!(!is_missing_static_asset("settings/appearance"));
         assert!(!is_missing_static_asset(""));
+    }
+
+    #[test]
+    fn test_static_cache_control_headers() {
+        assert_eq!(
+            static_cache_control("assets/index-abc123.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            static_cache_control("assets/style-def456.css"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            static_cache_control("apple-touch-icon.png"),
+            "public, max-age=3600"
+        );
+    }
+
+    #[test]
+    fn test_validate_external_url_scheme_allowlist() {
+        assert!(validate_external_url("https://github.com/maybegrim/Caduceus").is_ok());
+        assert!(validate_external_url("http://example.com").is_ok());
+        assert!(validate_external_url("mailto:support@example.com").is_ok());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("data:text/html,hi").is_err());
+        assert!(validate_external_url("").is_err());
     }
 }

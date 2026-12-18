@@ -32,6 +32,7 @@ import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { checkCaduceusAppUpdate } from '@/store/caduceus-app-updates'
 import { openCaduceusIntro } from '@/store/caduceus-intro'
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import {
   $activeGatewayProfile,
   $profiles,
@@ -72,12 +73,14 @@ export function useCaduceusPaletteGroups({
   const botMetaMap = useStore($botMeta)
   const pinnedOrder = useStore($hermesBotPinnedOrder)
   const dotStatesByScope = useStore($profileDotStateByScope)
+  const focusedOwner = useStore($focusedAgentOwner)
   const activeProfile = useStore($activeGatewayProfile)
   const { renderedMode, setMode } = useTheme()
 
   const bots = useMemo<ResolvedPaletteBot[]>(() => {
     const byKey = new Map<string, ResolvedPaletteBot>()
-    const activeKey = normalizeProfileKey(activeProfile)
+    const activeKey = normalizeProfileKey(focusedOwner?.profile || activeProfile)
+    const activeConnectionId = focusedOwner?.connectionId?.trim() || null
 
     const addBot = (
       profile: string,
@@ -120,7 +123,7 @@ export function useCaduceusPaletteGroups({
         profileDotSummaryFor(dotStatesByScope, connectionId, normalized) ??
         (!connectionId ? profileDotSummaryFor(dotStatesByScope, null, normalized) : undefined)
       const working = dotSummary?.state === 'working'
-      const active = !connectionId && normalized === activeKey
+      const active = (connectionId ?? null) === activeConnectionId && normalized === activeKey
 
       byKey.set(key, {
         active,
@@ -153,7 +156,7 @@ export function useCaduceusPaletteGroups({
       .sort((a, b) => a.label.localeCompare(b.label))
 
     return [...pinned, ...unpinned]
-  }, [activeProfile, botMetaMap, dotStatesByScope, pinnedOrder, profiles, roster])
+  }, [activeProfile, botMetaMap, dotStatesByScope, focusedOwner, pinnedOrder, profiles, roster])
 
   const botsGroup = useMemo<PaletteGroup | null>(() => {
     if (bots.length === 0) {
@@ -289,7 +292,11 @@ export function useCaduceusPaletteGroups({
           keywords: ['export', 'bot', 'profile', 'archive', 'backup', 'share'],
           label: 'Export Active Bot…',
           run: () => {
-            void runExportProfileFlow($activeGatewayProfile.get())
+            const owner = $focusedAgentOwner.get()
+            const targetProfile = normalizeProfileKey(owner?.profile || $activeGatewayProfile.get())
+            const conn = owner?.connectionId?.trim() || null
+
+            void runExportProfileFlow(targetProfile, conn ? { connectionId: conn } : undefined)
           }
         },
         {

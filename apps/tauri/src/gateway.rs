@@ -49,41 +49,122 @@ struct TicketResult {
     ticket: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct CachedGateway {
+    pub endpoint: GatewayEndpoint,
+    pub gw_host: String,
+    pub control_target: String,
+}
+
+fn build_cached_gateway(endpoint: GatewayEndpoint) -> CachedGateway {
+    let gw_host = Url::parse(&endpoint.api_origin)
+        .ok()
+        .map(|u| {
+            format!(
+                "{}:{}",
+                u.host_str().unwrap_or("127.0.0.1"),
+                u.port_or_known_default().unwrap_or(80)
+            )
+        })
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let control_home = endpoint
+        .control_home
+        .as_deref()
+        .unwrap_or(&endpoint.profile_id);
+    let resolved = resolve_home_path(control_home);
+    #[cfg(windows)]
+    let control_target = windows_pipe_name(&resolved);
+    #[cfg(not(windows))]
+    let control_target = resolved;
+    CachedGateway {
+        endpoint,
+        gw_host,
+        control_target,
+    }
+}
+
+#[cfg(test)]
+type DiscoverHook = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<GatewayEndpoint, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub struct GatewayClient {
-    cached: Arc<RwLock<Option<GatewayEndpoint>>>,
+    cached: Arc<RwLock<Option<CachedGateway>>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
     hermes_bin: Option<String>,
+    #[cfg(test)]
+    discover_hook: Option<DiscoverHook>,
 }
 
 impl GatewayClient {
     pub fn new() -> Self {
         Self {
             cached: Arc::new(RwLock::new(None)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             hermes_bin: std::env::var("HERMES_BIN").ok().filter(|s| !s.trim().is_empty()),
+            #[cfg(test)]
+            discover_hook: None,
         }
     }
 
     pub fn with_endpoint(endpoint: GatewayEndpoint) -> Self {
         Self {
-            cached: Arc::new(RwLock::new(Some(endpoint))),
+            cached: Arc::new(RwLock::new(Some(build_cached_gateway(endpoint)))),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             hermes_bin: None,
+            #[cfg(test)]
+            discover_hook: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_discover_hook(hook: DiscoverHook) -> Self {
+        Self {
+            cached: Arc::new(RwLock::new(None)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            hermes_bin: None,
+            discover_hook: Some(hook),
+        }
+    }
+
+    pub async fn ensure_cached(&self) -> Result<CachedGateway, String> {
+        {
+            let guard = self.cached.read().await;
+            if let Some(cached) = guard.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+        let _refresh_guard = self.refresh_lock.lock().await;
+        {
+            let guard = self.cached.read().await;
+            if let Some(cached) = guard.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+        let ep = self.discover_gateway().await?;
+        let cached = build_cached_gateway(ep);
+        let mut guard = self.cached.write().await;
+        *guard = Some(cached.clone());
+        Ok(cached)
     }
 
     pub async fn ensure(&self) -> Result<GatewayEndpoint, String> {
-        {
-            let guard = self.cached.read().await;
-            if let Some(ep) = guard.as_ref() {
-                return Ok(ep.clone());
-            }
-        }
-        self.refresh().await
+        self.ensure_cached().await.map(|c| c.endpoint)
+    }
+
+    pub async fn refresh_cached(&self) -> Result<CachedGateway, String> {
+        let _refresh_guard = self.refresh_lock.lock().await;
+        let ep = self.discover_gateway().await?;
+        let cached = build_cached_gateway(ep);
+        let mut guard = self.cached.write().await;
+        *guard = Some(cached.clone());
+        Ok(cached)
     }
 
     pub async fn refresh(&self) -> Result<GatewayEndpoint, String> {
-        let ep = self.discover_gateway().await?;
-        let mut guard = self.cached.write().await;
-        *guard = Some(ep.clone());
-        Ok(ep)
+        self.refresh_cached().await.map(|c| c.endpoint)
     }
 
     pub async fn invalidate(&self) {
@@ -92,6 +173,10 @@ impl GatewayClient {
     }
 
     async fn discover_gateway(&self) -> Result<GatewayEndpoint, String> {
+        #[cfg(test)]
+        if let Some(hook) = &self.discover_hook {
+            return (hook)().await;
+        }
         let bin = self.resolve_hermes_binary();
         let mut cmd = Command::new(&bin);
         cmd.args(["gateway", "ensure", "--json"]);
@@ -145,11 +230,11 @@ impl GatewayClient {
         profile: Option<&str>,
         scope: Option<&str>,
     ) -> Result<String, String> {
-        let ep = self.ensure().await?;
-        match mint_ticket_once(&ep, purpose, profile, scope).await {
+        let cached = self.ensure_cached().await?;
+        match mint_ticket_once(&cached, purpose, profile, scope).await {
             Ok(ticket) => Ok(ticket),
             Err(err) if is_retryable_control_error(&err) => {
-                let refreshed = self.refresh().await?;
+                let refreshed = self.refresh_cached().await?;
                 mint_ticket_once(&refreshed, purpose, profile, scope).await
             }
             Err(err) => Err(err),
@@ -411,16 +496,13 @@ pub fn route_profile_id(
 }
 
 async fn mint_ticket_once(
-    endpoint: &GatewayEndpoint,
+    cached: &CachedGateway,
     purpose: &str,
     profile: Option<&str>,
     scope: Option<&str>,
 ) -> Result<String, String> {
+    let endpoint = &cached.endpoint;
     let profile_id = route_profile_id(endpoint, profile)?;
-    let control_home = endpoint
-        .control_home
-        .as_deref()
-        .unwrap_or(&endpoint.profile_id);
 
     let mut params = serde_json::json!({
         "profile_id": profile_id,
@@ -442,7 +524,7 @@ async fn mint_ticket_once(
     let mut line = serde_json::to_string(&request).map_err(|e| e.to_string())?;
     line.push('\n');
 
-    let response_line = query_control_socket(control_home, line.as_bytes()).await?;
+    let response_line = query_control_socket(&cached.control_target, line.as_bytes()).await?;
     let parsed: ControlResponse = serde_json::from_slice(&response_line)
         .map_err(|e| format!("invalid gateway ticket response: {}", e))?;
 
@@ -460,17 +542,15 @@ async fn mint_ticket_once(
 }
 
 #[cfg(windows)]
-async fn query_control_socket(control_home: &str, request: &[u8]) -> Result<Vec<u8>, String> {
+async fn query_control_socket(pipe_name: &str, request: &[u8]) -> Result<Vec<u8>, String> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
-    let resolved = resolve_home_path(control_home);
-    let pipe_name = windows_pipe_name(&resolved);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(PIPE_TIMEOUT_SECS);
 
     let client = loop {
         match ClientOptions::new()
             .security_qos_flags(PIPE_CLIENT_SQOS)
-            .open(&pipe_name)
+            .open(pipe_name)
         {
             Ok(c) => break c,
             Err(e) if e.raw_os_error() == Some(231) => {
@@ -517,10 +597,10 @@ async fn query_control_socket(control_home: &str, request: &[u8]) -> Result<Vec<
 }
 
 #[cfg(unix)]
-async fn query_control_socket(control_home: &str, request: &[u8]) -> Result<Vec<u8>, String> {
+async fn query_control_socket(resolved_home: &str, request: &[u8]) -> Result<Vec<u8>, String> {
     use tokio::net::UnixStream;
 
-    let home = PathBuf::from(resolve_home_path(control_home));
+    let home = PathBuf::from(resolved_home);
     let direct = home.join("gateway.sock");
     let socket_path = if direct.exists() {
         direct
@@ -633,6 +713,43 @@ mod tests {
             assert!(candidates
                 .iter()
                 .any(|p| p == Path::new("/opt/homebrew/bin/hermes")));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_gateway_client_single_flight_ensure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let client = Arc::new(GatewayClient::with_discover_hook(Arc::new(move || {
+            let counter = calls_ref.clone();
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                Ok(GatewayEndpoint {
+                    api_origin: "http://127.0.0.1:64692".to_string(),
+                    instance_id: "inst-1".to_string(),
+                    profile_id: r"C:\Users\Example\Hermes".to_string(),
+                    control_home: None,
+                    runtime_protocol: 1,
+                    capabilities: vec!["session-authority-v1".to_string()],
+                })
+            })
+        })));
+
+        let futs: Vec<_> = (0..8)
+            .map(|_| {
+                let c = client.clone();
+                async move { c.ensure_cached().await }
+            })
+            .collect();
+        let results = futures_util::future::join_all(futs).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for res in results {
+            let cached = res.expect("ensure_cached should succeed");
+            assert_eq!(cached.gw_host, "127.0.0.1:64692");
+            assert_eq!(cached.endpoint.instance_id, "inst-1");
         }
     }
 }

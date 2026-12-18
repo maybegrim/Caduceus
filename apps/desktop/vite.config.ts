@@ -135,9 +135,29 @@ const emojibaseAssets = () => ({
   }
 })
 
+const LEGACY_KATEX_FONT_RE = /^assets\/KaTeX_.*\.(?:ttf|woff)$/
+const LEGACY_KATEX_CSS_SRC_RE = /,\s*url\([^)]*KaTeX_[^)]*\.(?:woff|ttf)[^)]*\)\s*format\([^)]*\)/g
+
+const stripLegacyKatexFonts = () => ({
+  name: 'caduceus:strip-legacy-katex-fonts',
+  generateBundle(_options: unknown, bundle: Record<string, { type: string; source?: string | Uint8Array }>) {
+    for (const key of Object.keys(bundle)) {
+      if (LEGACY_KATEX_FONT_RE.test(key)) {
+        delete bundle[key]
+      }
+    }
+
+    for (const [key, item] of Object.entries(bundle)) {
+      if (key.endsWith('.css') && item.type === 'asset' && typeof item.source === 'string') {
+        item.source = item.source.replace(LEGACY_KATEX_CSS_SRC_RE, '')
+      }
+    }
+  }
+})
+
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
+  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets(), stripLegacyKatexFonts()],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and
@@ -152,9 +172,6 @@ export default defineConfig(({ command }) => ({
     postcss: { plugins: [] }
   },
   build: {
-    // Validate the packaged generation with metadata checks at launch, without
-    // reading every lazy vendor chunk (and triggering on-access AV scans).
-    manifest: 'renderer-manifest.json',
     // The renderer intentionally ships FEW chunks (not one, not thousands):
     //   · `codeSplitting: false` (the old setup) inlines every `lazy()` /
     //     dynamic import into the entry, so heavyweight lazy-only deps

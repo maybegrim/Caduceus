@@ -107,6 +107,9 @@ if (!hasCapturedBaselineDomState()) {
 
 cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = false
 
+const { BUNDLED_LOCALES, loadLocaleMessages } = await import('./src/i18n/catalog')
+await Promise.all(BUNDLED_LOCALES.map(locale => loadLocaleMessages(locale)))
+
 afterEach(() => activeReset.resetDesktopTestState())
 
 // Radix overlays (menus, popovers, dialogs) hand focus back from a

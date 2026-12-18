@@ -175,6 +175,9 @@ function BotModeGroupChats({ children, query }: { children: (groups: GroupChatMa
 }
 
 const EMPTY_PINNED_KEYS: ReadonlySet<string> = new Set()
+const EMPTY_PROFILE_DOTS: Readonly<Record<string, ReturnType<typeof $profileDotStateByScope.get>[string]>> = Object.freeze({})
+const EMPTY_UNREAD_IDS: ReadonlySet<string> = new Set()
+const EMPTY_UNREAD_MARKERS: Readonly<Record<string, readonly string[]>> = Object.freeze({})
 
 function isOwnerSessionPinned(
   pinnedKeys: ReadonlySet<string>,
@@ -489,9 +492,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const newGroupOpen = useStore($hermesBotNewGroupOpen)
   const rosterForGroup = useStore($lastRoster)
   const botMetaMap = useStore($botMeta)
-  const profileDots = useStore($profileDotStateByScope)
-  const unreadFinishedIds = useStore($unreadFinishedSessionIds)
-  const unreadMarkers = useStore($unreadFinishedMarkers)
+  const profileDots = useStoreSelector($profileDotStateByScope, states => (unreadOnly ? states : EMPTY_PROFILE_DOTS))
+  const unreadFinishedIds = useStoreSelector($unreadFinishedSessionIds, ids => (unreadOnly ? ids : EMPTY_UNREAD_IDS))
+  const unreadMarkers = useStoreSelector($unreadFinishedMarkers, markers => (unreadOnly ? markers : EMPTY_UNREAD_MARKERS))
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })

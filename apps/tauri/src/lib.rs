@@ -97,7 +97,6 @@ pub fn run() {
             let _ = app_slot.set(app.handle().clone());
 
             let proxy_port = tauri::async_runtime::block_on(async {
-                let _ = gateway.ensure().await;
                 let config = ProxyConfig {
                     gateway: gateway.clone(),
                     dev_url,
@@ -110,6 +109,11 @@ pub fn run() {
                     .await
                     .expect("failed to start Caduceus loopback proxy");
                 port
+            });
+
+            let bg_gateway = gateway.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = bg_gateway.ensure().await;
             });
 
             let app_origin = format!("http://127.0.0.1:{}", proxy_port);

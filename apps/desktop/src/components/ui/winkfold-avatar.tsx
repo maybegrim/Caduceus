@@ -3,8 +3,9 @@ import './winkfold-avatar.css'
 
 import { useStore } from '@nanostores/react'
 import { Avatar, type AvatarMotion, type ProfileReaction } from '@winkfold/avatars'
-import type { CSSProperties } from 'react'
+import { type CSSProperties, memo, useMemo } from 'react'
 
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   resolveWinkfoldSpec,
@@ -16,8 +17,6 @@ import { $caduceusAvatarPrefs } from '@/store/caduceus-avatar-prefs'
 import { $portalAgentAvatars, $portalAgentPhotos, portalAgentAvatarKey } from '@/store/portal-agent-avatar'
 import { $profileColors, normalizeProfileKey } from '@/store/profile'
 import { $profileDotStateByScope, profileDotSummaryFor } from '@/store/profile-dot-state'
-import { sessionNeedsInput } from '@/store/session-card-wait'
-import { $sessionStates, runtimeSessionOwner } from '@/store/session-states'
 
 export type WinkfoldBotActivity =
   | 'delegating'
@@ -207,52 +206,7 @@ function shapeRadius(shape: WinkfoldUiShape): string {
   return '26%'
 }
 
-function normalizeConnection(connectionId: null | string | undefined): string {
-  const trimmed = typeof connectionId === 'string' ? connectionId.trim() : ''
-
-  return !trimmed || trimmed === 'local' ? 'local' : trimmed
-}
-
-function detectLiveSessionActivity(
-  sessionStates: Readonly<Record<string, { busy?: boolean; awaitingResponse?: boolean } | undefined>>,
-  targetKey: string,
-  targetConnection: string
-): 'needs-input' | 'working' | null {
-  let working = false
-
-  for (const [runtimeId, state] of Object.entries(sessionStates)) {
-    if (!state) {
-      continue
-    }
-
-    const needsInput = sessionNeedsInput(state as Parameters<typeof sessionNeedsInput>[0], runtimeId)
-
-    if (!state.busy && !state.awaitingResponse && !needsInput) {
-      continue
-    }
-
-    const owner = runtimeSessionOwner(runtimeId)
-
-    if (!owner) {
-      continue
-    }
-
-    const ownerProfile = normalizeProfileKey(typeof owner === 'string' ? owner : owner.profile).toLowerCase()
-    const ownerConn = normalizeConnection(typeof owner === 'string' ? null : owner.connectionId)
-
-    if (ownerProfile === targetKey && ownerConn === targetConnection) {
-      if (needsInput) {
-        return 'needs-input'
-      }
-
-      working = true
-    }
-  }
-
-  return working ? 'working' : null
-}
-
-export function WinkfoldAvatar({
+export const WinkfoldAvatar = memo(function WinkfoldAvatar({
   className,
   color,
   connectionId,
@@ -273,30 +227,37 @@ export function WinkfoldAvatar({
   status,
   style
 }: WinkfoldAvatarProps) {
-  const avatarPrefs = useStore($caduceusAvatarPrefs)
-  const storedAvatars = useStore($portalAgentAvatars)
-  const storedPhotos = useStore($portalAgentPhotos)
-  const profileColors = useStore($profileColors)
-  const dotStatesByScope = useStore($profileDotStateByScope)
-  const sessionStates = useStore($sessionStates)
-
   const seedName = (profile ?? name ?? 'default').trim() || 'default'
   const faceName = (name ?? profile ?? 'default').trim() || 'default'
-  const key = normalizeProfileKey(seedName).toLowerCase()
+  const normalizedSeed = normalizeProfileKey(seedName)
+  const key = normalizedSeed.toLowerCase()
   const scopedKey = portalAgentAvatarKey(key, connectionId)
-  const stored = storedAvatars[scopedKey]
-  const storedPhoto = Object.hasOwn(storedPhotos, scopedKey) ? storedPhotos[scopedKey] : null
+  const isLocal = !connectionId || connectionId.trim() === '' || connectionId.trim() === 'local'
+
+  const avatarPrefs = useStore($caduceusAvatarPrefs)
+  const stored = useStoreSelector($portalAgentAvatars, avatars => avatars[scopedKey])
+  const storedPhoto = useStoreSelector($portalAgentPhotos, photos =>
+    Object.hasOwn(photos, scopedKey) ? photos[scopedKey] : null
+  )
+  const profileColor = useStoreSelector($profileColors, colors =>
+    isLocal ? (colors[normalizedSeed] ?? colors[key] ?? null) : null
+  )
+  const dotSummary = useStoreSelector($profileDotStateByScope, states => {
+    if (!showActivityDots || !profile) {
+      return undefined
+    }
+
+    return (
+      profileDotSummaryFor(states, connectionId, profile) ??
+      (isLocal ? profileDotSummaryFor(states, null, key) : undefined)
+    )
+  })
 
   const candidateImage = image !== undefined ? image : storedPhoto
   const usableImage = candidateImage && !isBackfilledFacePng(candidateImage) ? candidateImage : null
 
-  const isLocal = !connectionId || connectionId.trim() === '' || connectionId.trim() === 'local'
   const explicitColor = typeof color === 'string' && color.trim() ? color.trim() : null
-  const effectiveColor =
-    explicitColor ??
-    stored?.color ??
-    (isLocal ? (profileColors[normalizeProfileKey(seedName)] ?? profileColors[key]) : null) ??
-    null
+  const effectiveColor = explicitColor ?? stored?.color ?? profileColor ?? null
   const propShape = typeof shape === 'string' ? shape.trim() : ''
   const storedShape = typeof stored?.shape === 'string' ? stored.shape.trim() : ''
   const effectiveShape = propShape.startsWith('winkfold:')
@@ -317,22 +278,12 @@ export function WinkfoldAvatar({
     seedSalt: avatarPrefs.seedSalt
   })
 
-  const dotSummary = profile
-    ? (profileDotSummaryFor(dotStatesByScope, connectionId, profile) ??
-      (isLocal ? profileDotSummaryFor(dotStatesByScope, null, key) : undefined))
-    : undefined
-
-  const liveSessionActivity =
-    showActivityDots && profile
-      ? detectLiveSessionActivity(sessionStates, key, normalizeConnection(connectionId))
-      : null
-
   const rawActivity: WinkfoldBotActivity =
     status ??
     mood ??
-    (liveSessionActivity === 'needs-input' || dotSummary?.state === 'needs-input'
+    (dotSummary?.state === 'needs-input'
       ? 'needs-input'
-      : liveSessionActivity === 'working' || dotSummary?.state === 'working'
+      : dotSummary?.state === 'working'
         ? 'working'
         : dotSummary?.state === 'unread'
           ? 'unread'
@@ -347,7 +298,10 @@ export function WinkfoldAvatar({
   const effectivePalette = palette ?? resolved.palette
   const hexOverride = toWinkfoldHex(effectiveColor)
   const accentHex = hexOverride ?? toWinkfoldHex(resolved.accentColor) ?? resolved.item.defaultBg
-  const colorsProp = hexOverride ? [hexOverride] : effectivePalette ? effectivePalette : [accentHex]
+  const colorsProp = useMemo(
+    () => (hexOverride ? [hexOverride] : effectivePalette ? effectivePalette : [accentHex]),
+    [accentHex, effectivePalette, hexOverride]
+  )
 
   const statusDots: Array<'error' | 'needs-input' | 'unread'> = []
 
@@ -369,12 +323,15 @@ export function WinkfoldAvatar({
     }
   }
 
-  const wrapperStyle: CSSProperties = {
-    height: size,
-    width: size,
-    ['--hb-avatar-accent' as string]: accentHex,
-    ...style
-  }
+  const wrapperStyle = useMemo<CSSProperties>(
+    () => ({
+      height: size,
+      width: size,
+      ['--hb-avatar-accent' as string]: accentHex,
+      ...style
+    }),
+    [accentHex, size, style]
+  )
 
   return (
     <span
@@ -406,6 +363,7 @@ export function WinkfoldAvatar({
             background={hexOverride ?? undefined}
             colors={colorsProp}
             data-bot-face={omitFaceAttribute ? undefined : faceName}
+            embedStyles={false}
             interactive={interactive}
             motion={finalMotion}
             name={key}
@@ -431,4 +389,4 @@ export function WinkfoldAvatar({
       ) : null}
     </span>
   )
-}
+})

@@ -14,7 +14,7 @@ import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { checkCaduceusAppUpdate } from '@/store/caduceus-app-updates'
 import { $caduceusIntroOpen } from '@/store/caduceus-intro'
-import { $activeGatewayProfile, $profiles } from '@/store/profile'
+import { $activeGatewayProfile, $newChatProfile, $profiles } from '@/store/profile'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { ThemeProvider } from '@/themes/context'
 
@@ -169,7 +169,7 @@ describe('useCaduceusPaletteGroups', () => {
     expect($caduceusIntroOpen.get()).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Export Active Bot…' }))
-    expect(runExportProfileFlow).toHaveBeenCalledWith('default')
+    expect(runExportProfileFlow).toHaveBeenCalledWith('default', undefined)
 
     fireEvent.click(screen.getByRole('button', { name: 'Import Bot Archive…' }))
     expect(runImportProfileFlow).toHaveBeenCalledTimes(1)
@@ -177,5 +177,14 @@ describe('useCaduceusPaletteGroups', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check for Caduceus Updates' }))
     expect(checkCaduceusAppUpdate).toHaveBeenCalledTimes(1)
     expect(navigated).toContain('/settings?tab=about')
+  })
+
+  it('exports the focused bot instead of default when another bot is focused', () => {
+    $newChatProfile.set('atlas')
+    renderHarness()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export Active Bot…' }))
+    expect(runExportProfileFlow).toHaveBeenCalledWith('atlas', undefined)
+    $newChatProfile.set(null)
   })
 })

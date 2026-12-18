@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, memo, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { SETTINGS_ROUTE } from '@/app/routes'
@@ -290,7 +290,7 @@ function NewAgentFallback({ offers, onPick }: NewAgentFallbackProps) {
   )
 }
 
-function HermesBotUnpinnedList({
+const HermesBotUnpinnedList = memo(function HermesBotUnpinnedList({
   agents,
   expanded,
   hidden,
@@ -315,11 +315,15 @@ function HermesBotUnpinnedList({
   const draggingKey = useStore($hermesBotDraggingKey)
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({})
   const [dropUnpinActive, setDropUnpinActive] = useState(false)
-  const hiddenSet = new Set(hidden)
-  const visibleAgents = agents.agents.filter(
-    agent => !hiddenSet.has(agentKey(agent)) && (!query || agentMatches(agents, agent, query))
+  const hiddenSet = useMemo(() => new Set(hidden), [hidden])
+  const visibleAgents = useMemo(
+    () =>
+      agents.agents.filter(
+        agent => !hiddenSet.has(agentKey(agent)) && (!query || agentMatches(agents, agent, query))
+      ),
+    [agents, hiddenSet, query]
   )
-  const visibleKeySet = new Set(visibleAgents.map(agent => agentKey(agent)))
+  const visibleKeySet = useMemo(() => new Set(visibleAgents.map(agent => agentKey(agent))), [visibleAgents])
 
   const isDraggedBotPinned = (key: string | null): boolean => {
     if (!key || visibleKeySet.has(key)) {
@@ -567,9 +571,9 @@ function HermesBotUnpinnedList({
       )}
     </div>
   )
-}
+})
 
-export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
+export const SimplifiedAgentList = memo(function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   const { t } = useI18n()
   const { openAgent, pending } = useOpenAgent(props.agents.owner)
   const scroll = useAgentScroll(props)
@@ -664,4 +668,4 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
       )}
     </section>
   )
-}
+})

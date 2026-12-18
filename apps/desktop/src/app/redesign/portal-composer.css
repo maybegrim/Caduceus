@@ -1932,15 +1932,17 @@
 
 :root[data-shell='portal'][data-caduceus-bg-translucent='true']
   :is([data-portal-composer] [data-slot='composer-surface'], [data-room-composer-surface]) {
-  --composer-fill: color-mix(in srgb, var(--portal-composer-fill) 78%, transparent);
-  background-color: color-mix(in srgb, var(--portal-composer-fill) 78%, transparent);
-  backdrop-filter: blur(12px);
+  --composer-fill: color-mix(in srgb, var(--portal-composer-fill) 82%, transparent);
+  background-color: color-mix(in srgb, var(--portal-composer-fill) 82%, transparent);
+  border-color: color-mix(in srgb, var(--portal-stroke-hairline) 85%, transparent);
+  backdrop-filter: none;
 }
 
 :root[data-shell='portal'][data-caduceus-bg-translucent='true']
   [data-redesigned-composer]
   [data-slot='composer-status-stack']
   > div {
-  background-color: color-mix(in srgb, var(--portal-composer-fill) 78%, transparent);
-  backdrop-filter: blur(12px);
+  background-color: color-mix(in srgb, var(--portal-composer-fill) 82%, transparent);
+  border-color: color-mix(in srgb, var(--portal-stroke-hairline) 85%, transparent);
+  backdrop-filter: none;
 }

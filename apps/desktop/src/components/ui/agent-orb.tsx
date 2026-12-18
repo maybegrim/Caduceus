@@ -1,14 +1,15 @@
-import { useStore } from '@nanostores/react'
 import type { AvatarMotion, ProfileReaction } from '@winkfold/avatars'
-import type { CSSProperties } from 'react'
+import { type CSSProperties, memo, useMemo } from 'react'
 
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   $portalAgentAvatars,
   $portalAgentPhotos,
+  portalAgentAvatarKey,
   resolvePortalAgentAvatar
 } from '@/store/portal-agent-avatar'
-import { $profileColors } from '@/store/profile'
+import { $profileColors, normalizeProfileKey } from '@/store/profile'
 
 import { WinkfoldAvatar, type WinkfoldBotActivity } from './winkfold-avatar'
 
@@ -31,7 +32,7 @@ export interface AgentOrbProps {
   className?: string
 }
 
-export function AgentOrb({
+export const AgentOrb = memo(function AgentOrb({
   className,
   color,
   connectionId,
@@ -49,24 +50,33 @@ export function AgentOrb({
   size,
   status
 }: AgentOrbProps) {
-  const storedAvatars = useStore($portalAgentAvatars)
-  useStore($portalAgentPhotos)
-  const profileColors = useStore($profileColors)
-  const resolved = resolvePortalAgentAvatar(
-    profile,
-    storedAvatars,
-    profileColors,
-    {
-      ...(color !== undefined ? { color } : {}),
-      ...(image !== undefined ? { image } : {}),
-      ...(index !== undefined ? { index } : {}),
-      ...(inverted !== undefined ? { inverted } : {}),
-      ...(shape !== undefined ? { shape } : {})
-    },
-    connectionId
+  const normalizedProfile = normalizeProfileKey(profile)
+  const scopedKey = portalAgentAvatarKey(normalizedProfile, connectionId)
+  const storedEntry = useStoreSelector($portalAgentAvatars, avatars => avatars[scopedKey])
+  const storedPhoto = useStoreSelector($portalAgentPhotos, photos =>
+    Object.hasOwn(photos, scopedKey) ? photos[scopedKey] : undefined
+  )
+  const profileColor = useStoreSelector($profileColors, colors => colors[normalizedProfile])
+
+  const resolved = useMemo(
+    () =>
+      resolvePortalAgentAvatar(
+        profile,
+        storedEntry ? { [scopedKey]: storedEntry } : {},
+        profileColor ? { [normalizedProfile]: profileColor } : {},
+        {
+          ...(color !== undefined ? { color } : {}),
+          ...(image !== undefined ? { image } : storedPhoto !== undefined ? { image: storedPhoto } : {}),
+          ...(index !== undefined ? { index } : {}),
+          ...(inverted !== undefined ? { inverted } : {}),
+          ...(shape !== undefined ? { shape } : {})
+        },
+        connectionId
+      ),
+    [color, connectionId, image, index, inverted, normalizedProfile, profile, profileColor, scopedKey, shape, storedEntry, storedPhoto]
   )
 
-  const style: CSSProperties = size ? { height: size, width: size } : {}
+  const style = useMemo<CSSProperties>(() => (size ? { height: size, width: size } : {}), [size])
 
   return (
     <span
@@ -98,4 +108,4 @@ export function AgentOrb({
       />
     </span>
   )
-}
+})

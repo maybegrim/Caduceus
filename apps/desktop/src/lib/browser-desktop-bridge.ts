@@ -205,7 +205,76 @@ export function installBrowserDesktopBridge(): boolean {
     const target = externalUrlTarget(url)
 
     if (target?.kind === 'web') {
+      const hostWindow = (
+        window as Window & {
+          __HERMESBOT_WINDOW__?: {
+            openExternal?: (targetUrl: string) => Promise<unknown>
+            revealLogs?: () => Promise<{ error?: string; ok: boolean; path?: string }>
+          }
+        }
+      ).__HERMESBOT_WINDOW__
+
+      if (typeof hostWindow?.openExternal === 'function') {
+        try {
+          await hostWindow.openExternal(target.url)
+
+          return
+        } catch {
+        }
+      }
+
       window.open(target.url, '_blank', 'noopener,noreferrer')
+    }
+  }
+
+  const revealLogs = async (): Promise<{ error?: string; ok: boolean; path: string }> => {
+    const hostWindow = (
+      window as Window & {
+        __HERMESBOT_WINDOW__?: {
+          revealLogs?: () => Promise<{ error?: string; ok: boolean; path?: string }>
+        }
+      }
+    ).__HERMESBOT_WINDOW__
+
+    if (typeof hostWindow?.revealLogs === 'function') {
+      try {
+        const res = await hostWindow.revealLogs()
+
+        return { error: res?.error, ok: Boolean(res?.ok), path: res?.path ?? '' }
+      } catch (error) {
+        return {
+          error: error instanceof Error ? error.message : 'Could not open logs folder',
+          ok: false,
+          path: ''
+        }
+      }
+    }
+
+    return BROWSER_BRIDGE_STUBS.revealLogs()
+  }
+
+  const saveTextFileAs = async (request: {
+    content: string
+    defaultPath?: string
+    filters?: Array<{ extensions: string[]; name: string }>
+    title?: string
+  }): Promise<{ canceled?: boolean; path?: string; saved: boolean }> => {
+    const filename = (request.defaultPath || 'export.txt').split(/[/\\]/).pop() || 'export.txt'
+    const blob = new Blob([request.content], { type: 'text/plain;charset=utf-8' })
+    const href = URL.createObjectURL(blob)
+
+    try {
+      const anchor = document.createElement('a')
+      anchor.href = href
+      anchor.download = filename
+      anchor.rel = 'noopener'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+
+      return { path: filename, saved: true }
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(href), 1000)
     }
   }
 
@@ -274,6 +343,8 @@ export function installBrowserDesktopBridge(): boolean {
     },
     onFocusSession: onBrowserFocusSession,
     openExternal,
+    revealLogs,
+    saveTextFileAs,
     openPreviewInBrowser: async url => {
       // Only this install's sandbox wrappers may open as same-origin blobs.
       if (previewUrls.has(url)) {

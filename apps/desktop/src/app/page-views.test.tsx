@@ -139,18 +139,22 @@ describe('rail page preloading', () => {
   })
 
   // Classic has no rail: like main, it loads a page and its reads only when the page opens.
-  it('warms nothing at launch in classic, and starts once the window flips to the redesign', async () => {
+  it('warms nothing at launch in classic, and runs only routine cleanup once the window flips to the redesign', async () => {
     $shellChoice.set(false)
     const stop = preloadRailPagesInRedesign()
     await drainIdle()
 
     expect(nested.directory).not.toHaveBeenCalled()
+    expect(nested.routineDeletes).not.toHaveBeenCalled()
 
     $shellChoice.set(true)
     await drainIdle()
     stop()
 
-    expect(nested.directory).toHaveBeenCalled()
+    expect(nested.routineDeletes).toHaveBeenCalledTimes(1)
+    expect(nested.directory).not.toHaveBeenCalled()
+    expect(nested.agentOverview).not.toHaveBeenCalled()
+    expect(nested.capabilities).not.toHaveBeenCalled()
   })
 
   it('stops warming when the shell unmounts', async () => {

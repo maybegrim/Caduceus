@@ -2,8 +2,6 @@ import { useStore } from '@nanostores/react'
 
 import { $backdrop } from '@/store/backdrop'
 
-const assetPath = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`
-
 export function Backdrop() {
   const on = useStore($backdrop)
 
@@ -12,13 +10,13 @@ export function Backdrop() {
   }
 
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 z-2 opacity-[0.025] mix-blend-difference">
-      <img
-        alt=""
-        className="h-[160dvh] w-auto min-w-dvw object-cover object-left-top [filter:invert(var(--backdrop-invert-mul,1))]"
-        fetchPriority="low"
-        src={assetPath('ds-assets/filler-bg0.jpg')}
-      />
-    </div>
+    <div
+      aria-hidden
+      className="pointer-events-none absolute inset-0 z-2 opacity-[0.04]"
+      style={{
+        background:
+          'radial-gradient(ellipse 80% 60% at 20% 10%, rgba(168, 85, 247, 0.35), transparent 60%), radial-gradient(ellipse 60% 50% at 85% 90%, rgba(56, 189, 248, 0.2), transparent 55%)'
+      }}
+    />
   )
 }

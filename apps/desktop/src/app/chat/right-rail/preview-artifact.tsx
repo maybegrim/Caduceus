@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
 import { downloadTextFile } from '@/lib/download-text'
 import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
@@ -49,13 +50,30 @@ function composeArtifactHtml(content: string): string {
  *  buffer-save IPC, then hand it to the OS browser. A blob/data URL can't
  *  cross into the OS default browser, so a file on disk is the honest path. */
 async function openHtmlInBrowser(content: string): Promise<void> {
+  const html = composeArtifactHtml(content)
   const bridge = window.hermesDesktop
 
-  if (!bridge?.saveImageBuffer || !bridge.openExternal) {
-    throw new Error('Desktop bridge unavailable')
+  if (isBrowserHostedDesktop() || !bridge?.saveImageBuffer || !bridge.openExternal) {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+    const blobUrl = URL.createObjectURL(blob)
+    const opened = window.open(blobUrl, '_blank', 'noopener,noreferrer')
+
+    if (!opened) {
+      const anchor = document.createElement('a')
+      anchor.href = blobUrl
+      anchor.download = 'artifact.html'
+      anchor.rel = 'noopener'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+    }
+
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000)
+
+    return
   }
 
-  const bytes = new TextEncoder().encode(composeArtifactHtml(content))
+  const bytes = new TextEncoder().encode(html)
   const path = await bridge.saveImageBuffer(bytes, '.html')
 
   if (!path) {

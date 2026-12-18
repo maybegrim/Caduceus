@@ -32,6 +32,7 @@ import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { clearAgentPluginRestartsForConnectionSwitch } from '@/store/agent-plugin-restart'
 import { $billingSettingsRequest } from '@/store/billing-block'
 import { $desktopBoot } from '@/store/boot'
@@ -448,6 +449,29 @@ function openStoredSessionFromWiring(
   )
 }
 
+type DesktopIntegrationsBridgeProps = Omit<
+  Parameters<typeof useDesktopIntegrations>[0],
+  'hasPreview' | 'resumeLastSession' | 'sessions'
+>
+
+function DesktopIntegrationsBridge(props: DesktopIntegrationsBridgeProps) {
+  const sessions = useStore($sessions)
+  const previewTarget = useStore($previewTarget)
+  const configRecord = useHermesConfigRecord()
+  const resumeLastSession = configRecord.isPending
+    ? undefined
+    : (configRecord.data?.display as { resume_last_session?: unknown } | undefined)?.resume_last_session !== false
+
+  useDesktopIntegrations({
+    ...props,
+    hasPreview: Boolean(previewTarget),
+    resumeLastSession,
+    sessions
+  })
+
+  return null
+}
+
 export function ContribWiring({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const location = useLocation()
@@ -474,8 +498,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const resumeExhaustedSessionId = useStore($resumeExhaustedSessionId)
   const sessionResumeRequest = useStore($sessionResumeRequest)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const messagingSessions = useStore($messagingSessions)
-  const sessions = useStore($sessions)
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const profileScope = useStore($profileScope)
@@ -988,9 +1010,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     profile: activeGatewayProfile
   })
 
-  const activeIsMessaging =
-    !!selectedStoredSessionId &&
-    isMessagingSource(messagingSessions.find(s => sessionMatchesStoredId(s, selectedStoredSessionId))?.source)
+  const activeIsMessaging = useStoreSelector($messagingSessions, rows =>
+    Boolean(
+      selectedStoredSessionId &&
+        isMessagingSource(rows.find(s => sessionMatchesStoredId(s, selectedStoredSessionId))?.source)
+    )
+  )
 
   useTranscriptPeerSync({
     activeSessionIdRef,
@@ -1019,35 +1044,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     refreshSessions,
     requestGateway,
     updateSessionState
-  })
-
-  // Electron-main / OS / cross-window integrations: update polling, ⌘W close,
-  // deep links, native-notification nav, preview-shortcut enablement,
-  // remembered-session restore, and cross-window session-list sync.
-  const previewTarget = useStore($previewTarget)
-
-  // display.resume_last_session gates the cold-start restore. `undefined` while
-  // the record is still loading holds the restore latch open; a failed fetch
-  // falls back to the historical behavior (resume).
-  const configRecord = useHermesConfigRecord()
-  const resumeLastSession = configRecord.isPending
-    ? undefined
-    : (configRecord.data?.display as { resume_last_session?: unknown } | undefined)?.resume_last_session !== false
-
-  useDesktopIntegrations({
-    activeProfile: normalizeProfileKey(activeGatewayProfile),
-    chatOpen,
-    creatingSessionRef,
-    hasPreview: Boolean(previewTarget),
-    locationPathname: location.pathname,
-    navigate,
-    profileReady: boot.phase === 'renderer.ready',
-    refreshSessions,
-    resumeLastSession,
-    resumeExhaustedSessionId,
-    routedSessionId,
-    runtimeIdByStoredSessionId: runtimeIdByStoredSessionIdRef,
-    sessions
   })
 
   // Pin/unpin the selected session (statusbar keybind + chat header) — pinned
@@ -1441,6 +1437,18 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {/* Shell modal hosts: confirm()'s question + the install gate's connect-to-existing step. */}
         <ShellModalHosts />
         <PreviewSigninsBoot />
+        <DesktopIntegrationsBridge
+          activeProfile={normalizeProfileKey(activeGatewayProfile)}
+          chatOpen={chatOpen}
+          creatingSessionRef={creatingSessionRef}
+          locationPathname={location.pathname}
+          navigate={navigate}
+          profileReady={boot.phase === 'renderer.ready'}
+          refreshSessions={refreshSessions}
+          resumeExhaustedSessionId={resumeExhaustedSessionId}
+          routedSessionId={routedSessionId}
+          runtimeIdByStoredSessionId={runtimeIdByStoredSessionIdRef}
+        />
 
         {/* Send Diagnostics consent/upload dialog — driven by $sendDiagnostics
           (error card action); renders nothing until requested. */}

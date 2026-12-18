@@ -12,6 +12,7 @@ import { $paneStates } from '@/store/panes'
 
 import { $terminalTakeover } from '../store'
 
+import { startTerminalFontPrewarm } from './terminal-font'
 import { ensureTerminal } from './terminals'
 
 // lazyView renders the preloaded component in the same commit and drops a
@@ -42,11 +43,18 @@ export function scheduleTerminalWorkspacePreload(): void {
 const $slot = atom<HTMLElement | null>(null)
 
 const SLOT_CLASS = 'relative flex min-h-0 min-w-0 flex-1 flex-col'
+let terminalWarmupStarted = false
 
 export function TerminalSlot({ className = SLOT_CLASS }: { className?: string }) {
   const ref = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
+    if (!terminalWarmupStarted) {
+      terminalWarmupStarted = true
+      startTerminalFontPrewarm()
+      scheduleTerminalWorkspacePreload()
+    }
+
     const el = ref.current
 
     if (!el) {

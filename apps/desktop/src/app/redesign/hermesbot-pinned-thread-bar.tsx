@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
-import { useEffect, useMemo, useState } from 'react'
+import { atom, computed } from 'nanostores'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { HermesBotCustomizePopover } from '@/app/chat/sidebar/portal/hermesbot-bot-popover'
@@ -95,21 +95,31 @@ function compactRelativeAge(row: SessionInfo): string {
   return `${elapsed.value}${String(elapsed.unit).charAt(0)}`
 }
 
-export function useActiveTopBarBot(): ActiveTopBarBot {
-  const focusedOwner = useStore($focusedAgentOwner)
-  const activeProfile = useStore($activeGatewayProfile)
-  const profiles = useStore($profiles)
-  const roster = useStore($lastRoster)
-  const botMetaMap = useStore($botMeta)
-  const sessions = useStore($sessions)
-  const pinnedSessionIds = useStore($pinnedSessionIds)
-  const archived = useStore($archivedSessions)
-  const removed = useStore($removedSessionIds)
-
-  const profile = normalizeProfileKey(focusedOwner?.profile || activeProfile || 'default')
-  const connectionId = focusedOwner?.connectionId?.trim() || null
-
-  return useMemo(() => {
+export const $activeTopBarBot = computed(
+  [
+    $focusedAgentOwner,
+    $activeGatewayProfile,
+    $profiles,
+    $lastRoster,
+    $botMeta,
+    $sessions,
+    $pinnedSessionIds,
+    $archivedSessions,
+    $removedSessionIds
+  ],
+  (
+    focusedOwner,
+    activeProfile,
+    profiles,
+    roster,
+    botMetaMap,
+    sessions,
+    pinnedSessionIds,
+    archived,
+    removed
+  ): ActiveTopBarBot => {
+    const profile = normalizeProfileKey(focusedOwner?.profile || activeProfile || 'default')
+    const connectionId = focusedOwner?.connectionId?.trim() || null
     const bot = hydrateRosterBot(
       {
         name: profile,
@@ -174,40 +184,50 @@ export function useActiveTopBarBot(): ActiveTopBarBot {
       profile,
       threads
     }
-  }, [archived, botMetaMap, connectionId, pinnedSessionIds, profile, profiles, removed, roster, sessions])
+  }
+)
+
+export const $pinnedBotTopBarHasThreads = computed(
+  $activeTopBarBot,
+  active => active.isPinned && active.threads.length > 0
+)
+
+export const $activeSessionIsCanonicalBotChat = computed(
+  [$focusedStoredSessionId, $sessionTiles, $botChatScopes, $openBotChat, $sessions],
+  (focusedSessionId, tiles, scopes, openBotChat, sessions): boolean => {
+    if (!focusedSessionId) {
+      return false
+    }
+
+    if (isCanonicalBotChatScope(sessionTabScope(focusedSessionId, tiles, scopes))) {
+      return true
+    }
+
+    if (
+      openBotChat &&
+      (openBotChat.openedSessionId === focusedSessionId || openBotChat.openedRegistryId === focusedSessionId)
+    ) {
+      return true
+    }
+
+    const row = sessions.find(item => sessionMatchesStoredId(item, focusedSessionId))
+
+    return Boolean(row && row.title === CANONICAL_CHAT_TITLE)
+  }
+)
+
+const $falseFlag = atom<boolean>(false)
+
+export function useActiveTopBarBot(): ActiveTopBarBot {
+  return useStore($activeTopBarBot)
 }
 
-export function usePinnedBotTopBarHasThreads(): boolean {
-  const active = useActiveTopBarBot()
-
-  return active.isPinned && active.threads.length > 0
+export function usePinnedBotTopBarHasThreads(enabled = true): boolean {
+  return useStore(enabled ? $pinnedBotTopBarHasThreads : $falseFlag)
 }
 
-export function useActiveSessionIsCanonicalBotChat(): boolean {
-  const focusedSessionId = useStore($focusedStoredSessionId)
-  const tiles = useStore($sessionTiles)
-  const scopes = useStore($botChatScopes)
-  const openBotChat = useStore($openBotChat)
-  const sessions = useStore($sessions)
-
-  if (!focusedSessionId) {
-    return false
-  }
-
-  if (isCanonicalBotChatScope(sessionTabScope(focusedSessionId, tiles, scopes))) {
-    return true
-  }
-
-  if (
-    openBotChat &&
-    (openBotChat.openedSessionId === focusedSessionId || openBotChat.openedRegistryId === focusedSessionId)
-  ) {
-    return true
-  }
-
-  const row = sessions.find(item => sessionMatchesStoredId(item, focusedSessionId))
-
-  return Boolean(row && row.title === CANONICAL_CHAT_TITLE)
+export function useActiveSessionIsCanonicalBotChat(enabled = true): boolean {
+  return useStore(enabled ? $activeSessionIsCanonicalBotChat : $falseFlag)
 }
 
 export function HermesBotTopBarLeading({ paneId }: { paneId: string }) {

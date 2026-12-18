@@ -786,7 +786,7 @@ export function PluginActions({
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel className={sectionClass}>{p.localFilesSection}</DropdownMenuLabel>
-            {!requestGateway.ownerKey && (
+            {!requestGateway.ownerKey && Boolean(window.hermesDesktop?.openDir) && (
               <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
                 <FolderOpen className="size-3.5" />
                 <span>{d.openFolder}</span>
@@ -828,7 +828,7 @@ export function PluginActions({
           {d.installModal.installFromGit}
         </Button>
       )}
-      {!requestGateway.ownerKey && (
+      {!requestGateway.ownerKey && Boolean(window.hermesDesktop?.openDir) && (
         <Tip label={d.openFolder}>
           <Button aria-label={d.openFolder} onClick={() => void revealPluginsDir()} size="icon-xs" variant="ghost">
             <FolderOpen />

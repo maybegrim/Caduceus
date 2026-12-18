@@ -84,17 +84,48 @@ export function botCanonicalSessionId(bot: null | RosterRow | undefined): null |
  *  last_session, and description while keeping the caller's explicit route
  *  fields intact. Single resolver home shared by SimplifiedBotChatRow and
  *  openRosterBot. */
+interface RosterLookupIndex {
+  byKey: Map<string, RosterRow>
+  byLocalName: Map<string, RosterRow>
+}
+
+const rosterLookupCache = new WeakMap<readonly RosterRow[], RosterLookupIndex>()
+
+function rosterLookupIndex(roster: readonly RosterRow[]): RosterLookupIndex {
+  let index = rosterLookupCache.get(roster)
+
+  if (!index) {
+    const byKey = new Map<string, RosterRow>()
+    const byLocalName = new Map<string, RosterRow>()
+
+    for (const row of roster) {
+      const rKey = botRosterKey(row)
+
+      if (!byKey.has(rKey)) {
+        byKey.set(rKey, row)
+      }
+
+      if ((!row.connectionId || row.connectionId === 'local') && !row.remoteSource && !byLocalName.has(row.name)) {
+        byLocalName.set(row.name, row)
+      }
+    }
+
+    index = { byKey, byLocalName }
+    rosterLookupCache.set(roster, index)
+  }
+
+  return index
+}
+
 export function hydrateRosterBot(bot: RosterRow, roster: readonly RosterRow[]): RosterRow {
+  if (roster.length === 0) {
+    return bot
+  }
+
   const key = botRosterKey(bot)
   const isLocal = !bot.connectionId || bot.connectionId === 'local'
-
-  const matched =
-    roster.find(row => botRosterKey(row) === key) ??
-    (isLocal
-      ? roster.find(
-          row => (!row.connectionId || row.connectionId === 'local') && !row.remoteSource && row.name === bot.name
-        )
-      : undefined)
+  const index = rosterLookupIndex(roster)
+  const matched = index.byKey.get(key) ?? (isLocal ? index.byLocalName.get(bot.name) : undefined)
 
   if (!matched) {
     return bot

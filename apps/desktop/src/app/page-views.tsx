@@ -101,7 +101,13 @@ export function preloadRailPagesInRedesign(): () => void {
 
   const stop = $portalShell.subscribe(portal => {
     cancel?.()
-    cancel = portal ? preloadRailPagesWhenIdle() : undefined
+    cancel = portal
+      ? whenIdle(() => {
+          void import('./routines/routine-held-delete')
+            .then(({ commitAbandonedRoutineDeletes }) => commitAbandonedRoutineDeletes())
+            .catch(() => undefined)
+        })
+      : undefined
   })
 
   return () => {
