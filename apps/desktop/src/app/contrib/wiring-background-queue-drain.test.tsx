@@ -91,7 +91,6 @@ vi.mock('../page-views', () => ({ preloadRailPagesInRedesign: () => () => undefi
 vi.mock('../command-palette', () => ({ CommandPalette: () => null }))
 vi.mock('../model-picker-overlay', () => ({ ModelPickerOverlay: () => null }))
 vi.mock('../model-visibility-overlay', () => ({ ModelVisibilityOverlay: () => null }))
-vi.mock('../pet-generate/pet-generate-overlay', () => ({ PetGenerateOverlay: () => null }))
 vi.mock('../right-sidebar/file-actions', () => ({ FileActionDialogs: () => null }))
 vi.mock('../right-sidebar/files/remote-picker', () => ({ RemoteFolderPicker: () => null }))
 vi.mock('../right-sidebar/terminal/persistent', () => ({ PersistentTerminal: () => null }))

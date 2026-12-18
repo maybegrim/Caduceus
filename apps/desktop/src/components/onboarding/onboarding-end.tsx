@@ -2,7 +2,8 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
-import { appIsQuiet, SETTLE_MIN_MS, SETTLE_SPREAD_MS, TICK_MS } from '@/components/tips/use-tip-rotation'
+import { onboardingSurfaceActive } from '@/store/onboarding-presence'
+import { $awaitingResponse, $busy } from '@/store/session'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -22,6 +23,28 @@ import { requestRoute } from '@/store/recovery-requests'
 import { $guideSettleFrom } from '@/store/setup-guide'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { LocalCatalogModel } from '@/types/hermes'
+
+const TICK_MS = 30_000
+const SETTLE_MIN_MS = 5 * 60_000
+const SETTLE_SPREAD_MS = 5 * 60_000
+const TYPING_GRACE_MS = 5_000
+const BLOCKING_SURFACES = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-overlay-surface]'
+
+function appIsQuiet(lastTypedAt: number): boolean {
+  if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+    return false
+  }
+
+  if ($busy.get() || $awaitingResponse.get() || onboardingSurfaceActive()) {
+    return false
+  }
+
+  if (Date.now() - lastTypedAt < TYPING_GRACE_MS) {
+    return false
+  }
+
+  return document.querySelector(BLOCKING_SURFACES) === null
+}
 
 function settleStart(settleFrom: null | number): null | number {
   if (settleFrom !== null) {

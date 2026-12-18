@@ -119,52 +119,44 @@ if (isTransparentWindow()) {
   document.head.appendChild(transparent)
 }
 
-if (winParam === 'overlay') {
-  void import('./app/pet-overlay/overlay-root').then(({ mountPetOverlay }) => mountPetOverlay())
-} else if (winParam === 'quick') {
-  void import('./app/quick-entry/quick-entry-root').then(({ mountQuickEntry }) => mountQuickEntry())
-} else if (winParam === 'wake') {
-  void import('./app/wake-indicator/wake-indicator-root').then(({ mountWakeIndicator }) => mountWakeIndicator())
-} else {
-  // CSS animations do not inherit Chromium's JS-loop pause policy. Mirror the
-  // main window's visibility state to :root so decorative infinite
-  // animations stop producing frames when nobody can see them.
-  installRendererAnimationPauseState()
+// CSS animations do not inherit Chromium's JS-loop pause policy. Mirror the
+// main window's visibility state to :root so decorative infinite
+// animations stop producing frames when nobody can see them.
+installRendererAnimationPauseState()
 
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <RootErrorBoundary>
-        <QueryClientProvider client={queryClient}>
-          <I18nProvider>
-            <ThemeProvider>
-              <HapticsProvider>
-                {/* ONE tooltip provider for the whole app. Every `Tip` used to
-                    carry its own, and with ~107 call sites those subtrees
-                    dominated unrelated interactions (52,784 TooltipProvider
-                    renders in a single sash drag). Radix's provider holds only
-                    refs and stable callbacks, so hoisting is what it's for. */}
-                <RootTooltipProvider>
-                  {/* useTransitions={false}: react-router v7's HashRouter wraps every
-                    route state update in React.startTransition() by default. In
-                    React 19's concurrent renderer, transitions are non-urgent — React
-                    can yield mid-render and resume later. When the app is under load
-                    (streaming token deltas, gateway events, store updates), those
-                    higher-priority updates keep interrupting the transition, starving
-                    the route change commit. The session sidebar highlight + main pane
-                    both freeze for seconds despite the main thread being free.
-                    Disabling transitions makes navigate() commit at default priority. */}
-                  <HashRouter useTransitions={false}>
-                    <App />
-                  </HashRouter>
-                </RootTooltipProvider>
-              </HapticsProvider>
-            </ThemeProvider>
-          </I18nProvider>
-        </QueryClientProvider>
-      </RootErrorBoundary>
-    </StrictMode>
-  )
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <RootErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider>
+          <ThemeProvider>
+            <HapticsProvider>
+              {/* ONE tooltip provider for the whole app. Every `Tip` used to
+                  carry its own, and with ~107 call sites those subtrees
+                  dominated unrelated interactions (52,784 TooltipProvider
+                  renders in a single sash drag). Radix's provider holds only
+                  refs and stable callbacks, so hoisting is what it's for. */}
+              <RootTooltipProvider>
+                {/* useTransitions={false}: react-router v7's HashRouter wraps every
+                  route state update in React.startTransition() by default. In
+                  React 19's concurrent renderer, transitions are non-urgent — React
+                  can yield mid-render and resume later. When the app is under load
+                  (streaming token deltas, gateway events, store updates), those
+                  higher-priority updates keep interrupting the transition, starving
+                  the route change commit. The session sidebar highlight + main pane
+                  both freeze for seconds despite the main thread being free.
+                  Disabling transitions makes navigate() commit at default priority. */}
+                <HashRouter useTransitions={false}>
+                  <App />
+                </HashRouter>
+              </RootTooltipProvider>
+            </HapticsProvider>
+          </ThemeProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    </RootErrorBoundary>
+  </StrictMode>
+)
 
-  // Say once what Hermes recovered from (window reload, abnormal last quit); never uploads anything.
-  void showCrashRecoveryNotices()
-}
+// Say once what Hermes recovered from (window reload, abnormal last quit); never uploads anything.
+void showCrashRecoveryNotices()

@@ -119,10 +119,8 @@ import {
   preloadRailPagesInRedesign,
   ProfilesView,
   SettingsView,
-  StarmapView,
   WebhooksView
 } from '../page-views'
-import { PetGenerateOverlay } from '../pet-generate/pet-generate-overlay'
 import { PortalFreeTierSignIn } from '../redesign/portal-free-tier-sign-in'
 import { CaduceusUpdatePopup } from '../redesign/caduceus-update-popup'
 import { PortalStatusBar } from '../redesign/portal-status-bar'
@@ -538,11 +536,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     currentView,
     openAgents,
     openCommandCenterSection,
-    openStarmap,
     profilesOpen,
     resetOverlayReturnRoute,
     settingsOpen,
-    starmapOpen,
     toggleCommandCenter,
     webhooksOpen
   } = useOverlayRouting()
@@ -855,7 +851,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     getRuntimeIdForStoredSession,
     getRouteToken,
     handleSkinCommand,
-    openMemoryGraph: openStarmap,
+    openMemoryGraph: () => undefined,
     refreshSessions,
     requestGateway,
     resumeStoredSession: resumeSession,
@@ -1351,7 +1347,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <UpdateHoldOverlay />
         <CommandPalette />
         <PluginInstallModal />
-        <PetGenerateOverlay />
         <SessionSwitcher />
         <FileActionDialogs />
         <McpInstallDeepLinkDialog />
@@ -1422,12 +1417,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {profilesOpen && (
           <Suspense fallback={<AgentsFrameFallback onClose={closeOverlayToPreviousRoute} />}>
             <ProfilesView onClose={closeOverlayToPreviousRoute} />
-          </Suspense>
-        )}
-
-        {starmapOpen && (
-          <Suspense fallback={<PageFrameFallback frame="page" onClose={closeOverlayToPreviousRoute} />}>
-            <StarmapView onClose={closeOverlayToPreviousRoute} />
           </Suspense>
         )}
 

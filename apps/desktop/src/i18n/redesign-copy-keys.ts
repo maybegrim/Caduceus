@@ -27,7 +27,6 @@ import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
-import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
 import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
 import { routinesCopy } from '@/app/routines/routines-copy'
 import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
@@ -57,7 +56,6 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   chatItemsCopy,
   cloudMachinesCopy,
   connectionsCopyResolver,
-  designSystemCopy,
   discoveryCopy,
   firstTimeCopy,
   hiddenAgentCopy,

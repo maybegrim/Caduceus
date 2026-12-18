@@ -118,7 +118,6 @@ import {
 import { AppContextMenu } from '../context-menu/app-context-menu'
 import { usePresenceRoute } from '../hooks/use-presence-route'
 import { HudShell } from '../hud/hud-shell'
-import { installDesignSystemPaletteRow } from '../redesign/design-system/palette'
 import { $terminalCollapsedRail, $terminalTakeover, setTerminalTakeover } from '../right-sidebar/store'
 import { terminalPaletteToggle } from '../right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
@@ -491,7 +490,6 @@ registry.registerMany([
 ])
 
 registerLayoutPresets()
-installDesignSystemPaletteRow()
 
 declareDefaultTree(DEFAULT_TREE, BASIC_TREE)
 

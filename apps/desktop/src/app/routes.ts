@@ -30,8 +30,6 @@ export const CRON_ROUTE = '/cron'
 export const INBOX_ROUTE = '/inbox'
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
-export const STARMAP_ROUTE = '/starmap'
-export const DESIGN_SYSTEM_ROUTE = '/design-system'
 
 export type AppView =
   | 'session-import'
@@ -42,7 +40,6 @@ export type AppView =
   | 'command-center'
   | 'connections'
   | 'cron'
-  | 'design-system'
   // A contributed (plugin) full page at its own route — NOT chat. Without this
   // distinction contributed paths fell through appViewForPath's 'chat' default,
   // so the sidebar kept a session highlighted and the titlebar kept the
@@ -52,7 +49,6 @@ export type AppView =
   | 'messaging'
   | 'profiles'
   | 'settings'
-  | 'starmap'
   | 'webhooks'
 
 export type AppRouteId =
@@ -63,13 +59,11 @@ export type AppRouteId =
   | 'command-center'
   | 'connections'
   | 'cron'
-  | 'design-system'
   | 'inbox'
   | 'messaging'
   | 'new'
   | 'profiles'
   | 'settings'
-  | 'starmap'
   | 'webhooks'
 
 export interface AppRoute {
@@ -91,9 +85,7 @@ export const APP_ROUTES = [
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
   { id: 'inbox', path: INBOX_ROUTE, view: 'inbox' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
-  { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },
-  { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' },
-  { id: 'design-system', path: DESIGN_SYSTEM_ROUTE, view: 'design-system' }
+  { id: 'agents', path: AGENTS_ROUTE, view: 'agents' }
 ] as const satisfies readonly AppRoute[]
 
 const APP_VIEW_BY_PATH = new Map<string, AppView>(APP_ROUTES.map(route => [route.path, route.view]))
@@ -187,7 +179,6 @@ export const OVERLAY_VIEWS: ReadonlySet<AppView> = new Set([
   'cron',
   'profiles',
   'settings',
-  'starmap',
   'webhooks'
 ])
 

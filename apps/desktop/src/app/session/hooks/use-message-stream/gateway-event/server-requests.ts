@@ -20,7 +20,6 @@ import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
 import { hostHas } from '@/lib/host-capabilities'
 import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
-import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
@@ -44,7 +43,6 @@ import {
 } from '@/store/session-states'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
-import { $toursEnabled } from '@/store/tours'
 
 import { approval } from './approval-request'
 import { DEVICE_REQUEST_HANDLERS } from './device-requests'
@@ -682,67 +680,8 @@ const windowRead: Handler = ({ request }) => {
   )
 }
 
-const NOT_ACTIVE_TOUR_ERROR = 'Tours only run in the session the user is looking at.'
-
-const tour: Handler = ({ deps, isActiveSession, request, sessionId }) => {
-  // tour tool: one guided-tour action via driver.js, app DOM or preview guest
-  // page. Active session only, same window-ownership rule as preview.act
-  // (WINDOW_OWNED_REQUESTS).
-  const p = request.params
-
-  if (!$toursEnabled.get()) {
-    // Refused in words, not silently dropped: a no-op would leave the agent
-    // narrating a spotlight the user can't see.
-    answerValue(request, { error: 'The user has turned guided tours off.', success: false })
-
-    return
-  }
-
-  if (!isActiveSession) {
-    answerValue(request, { error: NOT_ACTIVE_TOUR_ERROR, success: false })
-
-    return
-  }
-
-  const kind = (str(p.action) || 'stop') as TourAction['kind']
-
-  // The built-in tour waits for local-model data before it opens, and the user
-  // may switch chats meanwhile: ask again, against the live active id.
-  const stillActive = () =>
-    requestNamesActiveSession({
-      activeSessionId: deps.activeSessionIdRef.current,
-      sessionId,
-      storedIdForRuntimeId: runtimeId =>
-        deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
-    })
-
-  // start with no steps is the app's own tour: one call, the app owns the stops.
-  // The backend validated `preset`; absent means full.
-  const run =
-    kind === 'start' && !Array.isArray(p.steps)
-      ? import('@/app/chat/built-in-tour').then(({ runBuiltInTour }) =>
-          runBuiltInTour(p.preset === 'quick' ? 'quick' : 'full', stillActive, NOT_ACTIVE_TOUR_ERROR)
-        )
-      : import('@/lib/tour').then(({ runTour }) =>
-          runTour(
-            {
-              kind,
-              selector: p.selector as never,
-              side: p.side as TourStep['side'],
-              startAt: p.step_index as never,
-              steps: p.steps as TourStep[] | undefined,
-              text: p.text as never,
-              title: p.title as never
-            },
-            p.surface === 'preview' ? 'preview' : 'app',
-            previewOwnerFor(sessionId)
-          )
-        )
-
-  void run.then(
-    result => answerValue(request, result),
-    error => answerValue(request, { error: error instanceof Error ? error.message : String(error), success: false })
-  )
+const tour: Handler = ({ request }) => {
+  answerValue(request, { error: 'Guided tours are disabled.', success: false })
 }
 
 // ── set_theme ───────────────────────────────────────────────────────────────

@@ -1,6 +1,5 @@
 import { readJson, writeJson } from '@/lib/storage'
 import { $tipShownAt, setTipsEnabled } from '@/store/tips'
-import { setToursEnabled } from '@/store/tours'
 
 // Desktop-global, like the two Appearance switches: changing profiles is not
 // learning the app again. Read through storage so another window's completed
@@ -41,5 +40,4 @@ export function checkTutorialLifetime(): void {
 
   writeJson(KEY, { autoDisabled: true, startedAt })
   setTipsEnabled(false)
-  setToursEnabled(false)
 }

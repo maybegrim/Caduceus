@@ -15,23 +15,16 @@ afterEach(() => {
   delete window.document.documentElement.dataset.hermesDesktopHost
 })
 
-it('renders the resolved browser binding in the first-run tip, tooltips and settings, including remaps', async () => {
-  const { TipBubble } = await import('@/components/tips/tip-bubble')
+it('renders the resolved browser binding in tooltips and settings, including remaps', async () => {
   const { TipKeybindLabel } = await import('@/components/ui/tooltip')
   const { KeybindSettings } = await import('@/app/settings/keybind-settings')
   const { I18nProvider } = await import('@/i18n')
-  const { TIP_CATALOG } = await import('@/lib/tips/catalog')
   const { setBinding } = await import('@/store/keybinds')
-  // resetModules must give this preference and the editor the same fresh store.
   const { $shellChoice } = await import('@/store/shell-variant')
-  const tip = TIP_CATALOG.find(entry => entry.id === 'new-session')!
-  const anchor = window.document.createElement('button')
-  window.document.body.append(anchor)
   $shellChoice.set(true)
 
   const view = render(
     <I18nProvider configClient={null} initialLocale="en">
-      <TipBubble anchor={anchor} keybind={tip.keybind} onClose={() => {}} side="right" text="Start a new session" />
       <div data-testid="shortcut-labels">
         <TipKeybindLabel actionId="session.new" />
         <TipKeybindLabel actionId="session.newTab" />
@@ -43,9 +36,6 @@ it('renders the resolved browser binding in the first-run tip, tooltips and sett
     </I18nProvider>
   )
 
-  const status = () => view.getByRole('status').textContent
-  expect(status()).toContain('Alt')
-  expect(within(view.getByRole('status')).getByText('N')).toBeTruthy()
   const labels = within(view.getByTestId('shortcut-labels'))
   const labelText = view.getByTestId('shortcut-labels').textContent
 
@@ -64,13 +54,11 @@ it('renders the resolved browser binding in the first-run tip, tooltips and sett
   expect(within(row).queryByRole('button', { name: 'Reset to default' })).toBeNull()
 
   act(() => setBinding('session.new', ['mod+shift+f6']))
-  expect(within(view.getByRole('status')).getByText('F6')).toBeTruthy()
   expect(labels.getByText(/F6$/)).toBeTruthy()
   expect(within(row).getByText('F6')).toBeTruthy()
   fireEvent.click(within(row).getByRole('button', { name: 'Reset to default' }))
   expect(within(row).getByText('N')).toBeTruthy()
 
   act(() => setBinding('session.new', []))
-  expect(view.getByRole('status').querySelector('kbd')).toBeNull()
   expect(view.getByTestId('shortcut-labels').textContent).not.toContain('Alt+N')
 })

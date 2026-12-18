@@ -15,7 +15,6 @@ import {
 } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { ChevronDown } from '@/lib/icons'
-import { $tourActive } from '@/lib/tour/tour-active'
 import { cn } from '@/lib/utils'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -71,7 +70,6 @@ function SharedMetricsConsentDialogForOwner({ connectionId, enabled, profile }: 
   const copy = t.sharedMetrics
   const onboarding = useStore($desktopOnboarding)
   const surfaceClear = useStore($onboardingSurfaceClear)
-  const tourActive = useStore($tourActive)
   const detailsId = useId()
   const consent = useStore($sharedMetricsConsent)
   const detailsOpen = useStore($sharedMetricsDetailsOpen)
@@ -94,8 +92,7 @@ function SharedMetricsConsentDialogForOwner({ connectionId, enabled, profile }: 
     (onboarding.configured === true || onboarding.firstRunSkipped) &&
     !onboarding.manual &&
     !onboarding.freeTierReady &&
-    surfaceClear &&
-    !tourActive
+    surfaceClear
 
   const ready = enabled && onboardingSettled
 

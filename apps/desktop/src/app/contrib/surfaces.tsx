@@ -31,7 +31,6 @@ import {
   ArtifactsView,
   CapabilitiesView,
   ConnectionsView,
-  DesignSystemView,
   InboxView,
   MessagingView
 } from '../page-views'
@@ -322,13 +321,11 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
         path="artifacts"
       />
       <Route element={page(<InboxView />, 'page')} path="inbox" />
-      <Route element={page(<DesignSystemView />, 'page')} path="design-system" />
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />
       <Route element={null} path="cron" />
       <Route element={null} path="profiles" />
       <Route element={null} path="settings" />
-      <Route element={null} path="starmap" />
       <Route element={null} path="webhooks" />
       {/* Registry-contributed pages (core features + plugins) render in the
             workspace pane like any built-in view — behind the same blast wall

@@ -29,7 +29,6 @@ vi.mock('../page-views', () => ({
   ArtifactsView: () => null,
   CapabilitiesView: () => <div data-testid="capabilities-view" />,
   ConnectionsView: () => <div data-testid="connections-view" />,
-  DesignSystemView: () => null,
   InboxView: () => null,
   MessagingView: () => null
 }))

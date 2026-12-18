@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { ComposerStatusStack } from '@/app/chat/composer/status-stack'
-import { CreateAccountCard } from '@/app/chat/sidebar/portal/create-account-card'
 import { UsageStatsCard } from '@/app/chat/sidebar/portal/usage-stats-card'
 import { SharedMetricsConsentDialog } from '@/components/shared-metrics/consent-dialog'
 import { en } from '@/i18n/en'
@@ -79,7 +78,6 @@ function renderApp() {
         <div data-slot="new-session-split">
           <button type="button">New chat</button>
         </div>
-        <CreateAccountCard />
         <UsageStatsCard />
       </div>
       <ComposerStatusStack queue={null} sessionId="chat" />

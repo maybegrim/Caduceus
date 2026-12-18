@@ -4,19 +4,15 @@ import { type ComponentType, type ReactNode, useEffect } from 'react'
 
 import { existingUserVerdict, type ExistingUserVerdict } from '@/lib/existing-user'
 import { $cronJobs } from '@/store/cron'
-import { $firstTimeSplash, closeFirstTimeSplash, considerFirstTimeSplash } from '@/store/first-time-splash'
 import { observeIaState } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $onboardingPhase, $setupGuidePhase } from '@/store/onboarding-phase'
 import { $profiles } from '@/store/profile'
-import { $renameSplash, considerRenameSplash, dismissRenameSplash } from '@/store/rename-splash'
 import { $sessions, $sessionsLoadError, $sessionsLoading } from '@/store/session'
 import { $signInFailed, dismissSignInRecovery } from '@/store/visitor-access'
 
 import { KeptChatRoutes } from '../contrib/route-cover'
 
-import { FirstTimeSplash } from './first-time-splash'
-import { RenameSplash } from './rename-splash'
 import { SignInRecovery } from './sign-in-recovery'
 
 interface SplashDefinition {
@@ -35,24 +31,9 @@ interface SplashDefinition {
 const SPLASHES: readonly SplashDefinition[] = [
   {
     $open: computed($signInFailed, failed => (failed ? 'shown' : null)),
-    // Read from the page once (store/visitor-access.ts), not from the machine's verdict.
     consider: () => undefined,
     closeByNav: dismissSignInRecovery,
     Splash: SignInRecovery
-  },
-  {
-    $open: $renameSplash,
-    consider: considerRenameSplash,
-    closeByNav: () => dismissRenameSplash('nav'),
-    shownAction: 'ia.splash.rename_shown',
-    Splash: RenameSplash
-  },
-  {
-    $open: $firstTimeSplash,
-    consider: considerFirstTimeSplash,
-    closeByNav: () => closeFirstTimeSplash('nav'),
-    shownAction: 'ia.splash.first_time_shown',
-    Splash: FirstTimeSplash
   }
 ]
 
