@@ -58,6 +58,42 @@ function botForChat(roster: readonly RosterRow[], sessionId: string): null | Ros
   return botForStoredId(roster, sessionId) ?? botForStoredId(roster, focusedStoredId())
 }
 
+function botForFocusedOwner(
+  roster: readonly RosterRow[],
+  owner: null | { connectionId?: null | string; profile?: null | string } | undefined,
+  fallbackProfile: null | string | undefined
+): null | RosterRow {
+  if (!Array.isArray(roster)) {
+    return null
+  }
+
+  const profile = String(owner?.profile ?? fallbackProfile ?? '').trim().toLowerCase()
+
+  if (!profile) {
+    return null
+  }
+
+  const conn = String(owner?.connectionId ?? '').trim()
+
+  return (
+    roster.find(bot => {
+      const botProfile = String(bot?.targetProfile ?? bot?.name ?? '').trim().toLowerCase()
+
+      if (botProfile !== profile) {
+        return false
+      }
+
+      if (!conn) {
+        return true
+      }
+
+      return String(bot?.connectionId ?? '').trim() === conn
+    }) ??
+    roster.find(bot => String(bot?.targetProfile ?? bot?.name ?? '').trim().toLowerCase() === profile) ??
+    null
+  )
+}
+
 export function BotChatEmpty({ sessionId }: { sessionId: string }) {
   const b = useBots()
   const portal = usePortalShell?.() ?? false
@@ -67,8 +103,10 @@ export function BotChatEmpty({ sessionId }: { sessionId: string }) {
   // is in hand.
   const roster = useValue($lastRoster)
   const allMeta = useValue($botMeta)
+  const focusedOwner = useValue(host.state.focusedSessionOwner)
+  const focusedProfile = useValue(host.state.profile)
   useValue(host.state.focusedStoredSessionId)
-  const bot = botForChat(roster, sessionId)
+  const bot = botForChat(roster, sessionId) ?? (portal ? botForFocusedOwner(roster, focusedOwner, focusedProfile) : null)
 
   if (!bot) {
     return null

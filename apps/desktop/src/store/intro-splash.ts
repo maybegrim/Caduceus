@@ -4,12 +4,16 @@ import { persistBoolean, storedBoolean } from '@/lib/storage'
 
 import { recordFeatureToggle } from './desktop-metrics'
 
-const KEY = 'hermes.desktop.intro-splash.v1'
+const KEY = 'caduceus.intro-splash.v2'
+const LEGACY_KEY = 'hermes.desktop.intro-splash.v1'
 
 /** Whether the wordmark + tagline splash renders on an empty chat. */
-export const $introSplash = atom(storedBoolean(KEY, false))
+export const $introSplash = atom(storedBoolean(KEY, true))
 
-$introSplash.subscribe(on => persistBoolean(KEY, on))
+$introSplash.subscribe(on => {
+  persistBoolean(KEY, on)
+  persistBoolean(LEGACY_KEY, on)
+})
 
 export function setIntroSplash(on: boolean) {
   recordFeatureToggle('intro_splash', $introSplash.get(), on)

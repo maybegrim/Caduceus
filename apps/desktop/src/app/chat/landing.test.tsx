@@ -70,6 +70,10 @@ it('lays the newcomer’s greeting above the redesign landing, and nothing under
 
   const { container } = render(<>{around?.above}</>)
 
+  const hero = container.querySelector('[data-slot="caduceus-empty-bot-hero"]')
+  expect(hero).toBeTruthy()
+  expect(hero?.querySelector('svg')).toBeTruthy()
+  expect(hero?.querySelector('h1')?.textContent?.trim().length).toBeGreaterThan(0)
   expect(container.querySelector('.discovery-landing-greeting')).toBeTruthy()
   expect(container.querySelector('[data-slot="starter-ideas"], .discovery-ideas')).toBeNull()
 })
