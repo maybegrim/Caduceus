@@ -14,3 +14,10 @@ It builds upon and incorporates open-source work from the following projects:
   Copyright (c) AdityaKodez
   Licensed under the MIT License.
   Provides the animated SVG avatar packs and palettes.
+
+- Bloub (@meowsora/bloub, https://github.com/meowsora/bloub)
+  Copyright (c) 2026 Jérémy Perret
+  Copyright (c) 2026 MeowSora
+  Licensed under the MIT License.
+  Adapts the animation data, implementation, and plush artwork from Bloub v0.7.0
+  by Jérémy Perret. Provides the animated flat SVG and textured plush avatar styles.

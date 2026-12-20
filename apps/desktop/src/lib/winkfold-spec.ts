@@ -8,10 +8,16 @@ import {
 } from '@winkfold/avatars'
 import rawCatalog from '@winkfold/avatars/catalog'
 
+import {
+  formatBloubSlug,
+  isBloubFamilyPack,
+  parseBloubSlug,
+  resolveBloubCatalogItems
+} from '@/lib/bloub-catalog'
 import { $portalAgentAvatars, portalAgentAvatarKey } from '@/store/portal-agent-avatar'
 import { $profileColors, normalizeProfileKey } from '@/store/profile'
 
-export type WinkfoldPack = AvatarPack
+export type WinkfoldPack = AvatarPack | 'bloub' | 'plush'
 export type WinkfoldUiShape = 'squircle' | 'circle' | 'square'
 export type WinkfoldPaletteName = PaletteName
 export type WinkfoldPalette = WinkfoldPaletteName
@@ -65,7 +71,10 @@ export const WINKFOLD_PACKS: readonly WinkfoldPackInfo[] = [
   { id: 'bloom', label: 'Bloom' },
   { id: 'stamps', label: 'Stamps' },
   { id: 'pixels', label: 'Pixels' },
-  { id: 'blots', label: 'Blots' }
+  { id: 'blots', label: 'Blots' },
+  { id: 'bauhaus', label: 'Bauhaus' },
+  { id: 'bloub', label: 'Bloub' },
+  { id: 'plush', label: 'Plush' }
 ]
 
 export const WINKFOLD_SHAPES: readonly { readonly id: WinkfoldUiShape; readonly label: string }[] = [
@@ -117,7 +126,7 @@ const VALID_PACKS = new Set<string>(WINKFOLD_PACKS.map(entry => entry.id))
 const VALID_SHAPES = new Set<string>(WINKFOLD_SHAPES.map(entry => entry.id))
 const VALID_PALETTES = new Set<string>(WINKFOLD_PALETTES.map(entry => entry.id))
 
-export const WINKFOLD_CATALOG: readonly WinkfoldCatalogItem[] = (rawCatalog as readonly WinkfoldCatalogItem[]).length
+const WINKFOLD_BASE_CATALOG: readonly WinkfoldCatalogItem[] = (rawCatalog as readonly WinkfoldCatalogItem[]).length
   ? (rawCatalog as readonly WinkfoldCatalogItem[])
   : ALL_AVATARS.map(item => ({
       defaultBg: item.defaultBg,
@@ -128,6 +137,11 @@ export const WINKFOLD_CATALOG: readonly WinkfoldCatalogItem[] = (rawCatalog as r
       src: '',
       still: ''
     }))
+
+export const WINKFOLD_CATALOG: readonly WinkfoldCatalogItem[] = [
+  ...WINKFOLD_BASE_CATALOG,
+  ...resolveBloubCatalogItems()
+]
 
 const CATALOG_BY_ID = new Map<string, WinkfoldCatalogItem>()
 const CATALOG_BY_PACK = new Map<WinkfoldPack, WinkfoldCatalogItem[]>()
@@ -141,7 +155,15 @@ for (const item of WINKFOLD_CATALOG) {
   CATALOG_BY_PACK.get(item.pack)?.push(item)
 }
 
-const DEFAULT_FALLBACK_PACKS: readonly WinkfoldPack[] = ['doodles', 'blocks', 'bloom', 'blots', 'pixels']
+const DEFAULT_FALLBACK_PACKS: readonly WinkfoldPack[] = [
+  'doodles',
+  'blocks',
+  'bloom',
+  'blots',
+  'pixels',
+  'bauhaus',
+  'bloub'
+]
 
 const DEFAULT_FALLBACK_ITEMS: readonly WinkfoldCatalogItem[] = WINKFOLD_CATALOG.filter(item =>
   DEFAULT_FALLBACK_PACKS.includes(item.pack)
@@ -185,15 +207,15 @@ export function findCatalogItem(pack: WinkfoldPack, avatarIdOrSlug: string): Win
     return null
   }
 
+  const slug = trimmed.includes('/') ? trimmed.slice(trimmed.indexOf('/') + 1) : trimmed
+  const lookupSlug = isBloubFamilyPack(pack) ? parseBloubSlug(slug).baseSlug : slug
   const direct = CATALOG_BY_ID.get(trimmed)
 
   if (direct && direct.pack === pack) {
     return direct
   }
 
-  const slug = trimmed.includes('/') ? trimmed.slice(trimmed.indexOf('/') + 1) : trimmed
-
-  return CATALOG_BY_ID.get(`${pack}/${slug}`) ?? null
+  return CATALOG_BY_ID.get(`${pack}/${lookupSlug}`) ?? null
 }
 
 export function catalogIndexOf(avatarId: string): number {
@@ -268,13 +290,20 @@ export function parseWinkfoldSpec(shape: null | string | undefined): ParsedWinkf
     rawShape === 'rounded' ? 'square' : isWinkfoldShape(rawShape) ? rawShape : 'squircle'
   const rawPalette = parts[4]?.trim() ?? ''
   const palette = isWinkfoldPalette(rawPalette) ? rawPalette : undefined
+  let resolvedSlug = item.slug
+
+  if (isBloubFamilyPack(item.pack)) {
+    const rawSlugPart = rawAvatar.includes('/') ? rawAvatar.slice(rawAvatar.indexOf('/') + 1) : rawAvatar
+    const parsedSlug = parseBloubSlug(rawSlugPart)
+    resolvedSlug = formatBloubSlug(item.slug, parsedSlug.expression)
+  }
 
   return {
     avatarId: item.id,
     pack: item.pack,
     palette,
     shape: uiShape,
-    slug: item.slug
+    slug: resolvedSlug
   }
 }
 

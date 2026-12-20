@@ -449,7 +449,7 @@ export function CaduceusCustomizeWizard() {
                 <>
                   <div className="caduceus-intro-section">
                     <span className="caduceus-intro-section-label">Default Avatar Pack</span>
-                    <div className="caduceus-intro-chip-grid">
+                    <div className="caduceus-intro-chip-grid" data-slot="caduceus-default-pack-grid">
                       <button
                         className="caduceus-intro-chip"
                         data-selected={avatarPrefs.defaultPack === 'all'}
@@ -473,7 +473,7 @@ export function CaduceusCustomizeWizard() {
                   </div>
 
                   <div className="caduceus-intro-section">
-                    <span className="caduceus-intro-section-label">Default Shape</span>
+                    <span className="caduceus-intro-section-label">Default Shape (Winkfold)</span>
                     <SegmentedControl
                       onChange={shape => {
                         triggerHaptic('selection')

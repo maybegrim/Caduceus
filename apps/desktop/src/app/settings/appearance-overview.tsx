@@ -275,7 +275,7 @@ export function AppearanceOverview({
                     ))}
                   </div>
                 }
-                description="Artwork pack used for bots without a custom avatar."
+                description="Default Winkfold (8 packs), Bloub, or Plush style for bots without a custom avatar."
                 title="Default Pack"
                 wide
               />
@@ -290,7 +290,7 @@ export function AppearanceOverview({
                     value={avatarPrefs.defaultShape}
                   />
                 }
-                description="Silhouette shape for default bot avatars."
+                description="Silhouette shape for default Winkfold avatars."
                 title="Default Shape"
               />
               <ListRow

@@ -73,6 +73,22 @@ describe('CaduceusCustomizeWizard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Blocks' }))
     expect($caduceusAvatarPrefs.get().defaultPack).toBe('blocks')
 
+    const packGrid = document.querySelector('[data-slot="caduceus-default-pack-grid"]') as HTMLElement
+    expect(within(packGrid).getAllByRole('button')).toHaveLength(11)
+
+    for (const packLabel of ['Bauhaus', 'Bloub', 'Plush']) {
+      expect(within(packGrid).getByRole('button', { name: packLabel })).toBeTruthy()
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bauhaus' }))
+    expect($caduceusAvatarPrefs.get().defaultPack).toBe('bauhaus')
+    fireEvent.click(screen.getByRole('button', { name: 'Bloub' }))
+    expect($caduceusAvatarPrefs.get().defaultPack).toBe('bloub')
+    fireEvent.click(screen.getByRole('button', { name: 'Plush' }))
+    expect($caduceusAvatarPrefs.get().defaultPack).toBe('plush')
+    fireEvent.click(screen.getByRole('button', { name: 'Blocks' }))
+    expect($caduceusAvatarPrefs.get().defaultPack).toBe('blocks')
+
     const prevSalt = $caduceusAvatarPrefs.get().seedSalt
     fireEvent.click(screen.getByRole('button', { name: /Randomize Avatars/i }))
     expect($caduceusAvatarPrefs.get().seedSalt).toBe(prevSalt + 1)

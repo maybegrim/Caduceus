@@ -3,7 +3,8 @@ packages:
   - apps/shared
 
 minimumReleaseAgeExclude:
-  - '@winkfold/avatars@2.4.0'
+  - '@winkfold/avatars@2.5.0'
+  - '@meowsora/bloub@1.0.0'
 
 allowBuilds:
   esbuild@0.28.2: true

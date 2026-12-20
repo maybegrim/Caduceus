@@ -170,13 +170,13 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     )
 
     const packTabs = screen.getAllByRole('tab')
-    expect(packTabs).toHaveLength(7)
+    expect(packTabs).toHaveLength(10)
 
     const paletteButtons = screen.getByRole('group', { name: 'Color palette' }).querySelectorAll('button')
-    expect(paletteButtons).toHaveLength(9)
+    expect(paletteButtons).toHaveLength(24)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Vivid' }))
-    expect(onColor).toHaveBeenCalledWith('#108DFB')
+    fireEvent.click(screen.getByRole('button', { name: 'Electric Violet' }))
+    expect(onColor).toHaveBeenCalledWith('#8B5CF6')
 
     fireEvent.click(screen.getByRole('button', { name: 'Circle' }))
     expect(onInverted).toHaveBeenCalledWith(true)
@@ -242,7 +242,13 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
 
     try {
       const { container } = render(
-        <WinkfoldAvatar connectionId="local" profile="atlas" showActivityDots size={46} />
+        <WinkfoldAvatar
+          connectionId="local"
+          profile="atlas"
+          shape="winkfold:doodles:starry-grin:squircle"
+          showActivityDots
+          size={46}
+        />
       )
 
       const wrapper = () => container.querySelector('[data-slot="winkfold-avatar"]')
