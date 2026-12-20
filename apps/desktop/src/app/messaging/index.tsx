@@ -29,6 +29,7 @@ import {
   type PairingUser,
   revokePairing,
   type TelegramOnboardingApplyResponse,
+  testMessagingPlatform,
   updateMessagingPlatform
 } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
@@ -600,6 +601,32 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
     }
   }
 
+  async function handleTest(platform: MessagingPlatformInfo) {
+    setSaving(`test:${platform.id}`)
+
+    try {
+      const result = await testMessagingPlatform(platform.id, scopeProfile)
+
+      if (result.ok) {
+        notify({
+          kind: 'success',
+          title: `${platform.name} connection OK`,
+          message: result.message || result.state || 'Platform responded normally.'
+        })
+      } else {
+        notify({
+          kind: 'error',
+          title: `${platform.name} test failed`,
+          message: result.message || result.state || 'Connection test did not pass.'
+        })
+      }
+    } catch (err) {
+      notifyError(err, `Failed to test ${platform.name}`)
+    } finally {
+      setSaving(null)
+    }
+  }
+
   async function handleSave(platform: MessagingPlatformInfo) {
     const update = platformChanges(platform, edits[platform.id] || {})
 
@@ -847,6 +874,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
         onRevoke={setPendingRevoke}
         onSave={platform => void handleSave(platform)}
         onTelegramApplied={result => void handleTelegramApplied(result)}
+        onTest={platform => void handleTest(platform)}
         onToggle={(platform, enabled) => void handleToggle(platform, enabled)}
         pendingByPlatform={pendingByPlatform}
         platforms={platforms}

@@ -1,12 +1,14 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useState } from 'react'
 
+import { MESSAGING_ROUTE, WEBHOOKS_ROUTE } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { useI18n } from '@/i18n'
 import { Check, Loader2 } from '@/lib/icons'
 import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 import { usePortalShell } from '@/store/shell-variant'
 import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
@@ -14,7 +16,7 @@ import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { ListRow, Pill, SettingsContent } from './primitives'
-import { SettingsCard, SettingsOverview, SettingsPageDescription } from './settings-card'
+import { SettingsCard, SettingsGroup, SettingsLinkRow, SettingsOverview, SettingsPageDescription } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 
 interface ServingHost {
@@ -156,6 +158,23 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
     </>
   )
 
+  const integrationsSection = (
+    <SettingsGroup title="Integrations">
+      <SettingsCard>
+        <SettingsLinkRow
+          description="Connect Telegram, Discord, Slack, and other chat platforms."
+          onClick={() => requestRoute(MESSAGING_ROUTE)}
+          title="Messaging Bridges"
+        />
+        <SettingsLinkRow
+          description="Manage inbound HTTP webhook endpoints and triggers."
+          onClick={() => requestRoute(WEBHOOKS_ROUTE)}
+          title="Webhooks"
+        />
+      </SettingsCard>
+    </SettingsGroup>
+  )
+
   if (redesign) {
     return (
       <SettingsContent bare={embedded}>
@@ -163,6 +182,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
         <SettingsOverview>
           {modeSection}
           <ConnectionsRegistrySection />
+          {integrationsSection}
         </SettingsOverview>
       </SettingsContent>
     )
@@ -172,6 +192,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
     <SettingsContent bare={embedded}>
       {modeSection}
       <ConnectionsRegistrySection />
+      {integrationsSection}
     </SettingsContent>
   )
 }

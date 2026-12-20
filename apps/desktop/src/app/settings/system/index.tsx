@@ -16,6 +16,7 @@ import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { $activeConnectionId } from '@/store/connections'
+import { isCaduceusDesktopHost } from '@/store/caduceus-app-updates'
 import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -24,7 +25,9 @@ import { runGatewayRestart } from '@/store/system-actions'
 import { useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-simplified-agents'
 import { MaintenancePanel } from '../../command-center/maintenance'
 import { useStatusSnapshot } from '../../shell/hooks/use-status-snapshot'
+import { CaduceusBackendControls } from '../caduceus-backend-controls'
 import { GatewayAutostartSetting, useGatewayAutostartShown } from '../gateway-autostart-setting'
+import { MinimizeToTraySetting } from '../minimize-to-tray-setting'
 import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
 import { SETTING_IDS, settingElementId } from '../settings-manifest'
@@ -360,6 +363,14 @@ export function SystemSettings() {
       <SettingsPageDescription>{cc.sectionEntries.system.detail}</SettingsPageDescription>
       <SettingsOverview>
         <SystemStatusSection />
+        {isCaduceusDesktopHost() && (
+          <SettingsGroup title="Desktop Shell">
+            <SettingsCard>
+              <MinimizeToTraySetting />
+            </SettingsCard>
+          </SettingsGroup>
+        )}
+        <CaduceusBackendControls />
         {autostartShown && (
           <SettingsGroup title={t.gatewayAutostart.sectionTitle}>
             <SettingsCard>

@@ -245,6 +245,7 @@ interface PlatformSheetProps {
   onRevoke: (user: PairingUser) => void
   onSave: () => void
   onTelegramApplied: (result: TelegramOnboardingApplyResponse) => void
+  onTest?: () => void
   onToggle: (enabled: boolean) => void
   open: boolean
   pending: PairingUser[]
@@ -271,6 +272,7 @@ export function PlatformSheet({
   onRevoke,
   onSave,
   onTelegramApplied,
+  onTest,
   onToggle,
   open,
   pending,
@@ -288,6 +290,7 @@ export function PlatformSheet({
   useRootAttribute('data-messaging-sheet', true)
   const viaRelay = Boolean(platform.relay_exclusive)
   const isSavingEnv = saving === `env:${platform.id}`
+  const isTesting = saving === `test:${platform.id}`
   const enabling = saving === `enabled:${platform.id}`
 
   return (
@@ -442,14 +445,27 @@ export function PlatformSheet({
             {!viaRelay && !telegramReady ? (
               <footer className="msg-sheet-footer">
                 <span className="msg-sheet-status">{hasEdits ? m.unsavedChanges : m.noChanges}</span>
-                <button
-                  className="msg-sheet-save"
-                  disabled={!hasEdits || isSavingEnv}
-                  onClick={onSave}
-                  type="button"
-                >
-                  {isSavingEnv ? m.saving : m.saveChanges}
-                </button>
+                <div className="flex items-center gap-2">
+                  {onTest && platform.configured && (
+                    <Button
+                      disabled={isTesting || isSavingEnv}
+                      onClick={onTest}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      {isTesting ? 'Testing…' : 'Test'}
+                    </Button>
+                  )}
+                  <button
+                    className="msg-sheet-save"
+                    disabled={!hasEdits || isSavingEnv}
+                    onClick={onSave}
+                    type="button"
+                  >
+                    {isSavingEnv ? m.saving : m.saveChanges}
+                  </button>
+                </div>
               </footer>
             ) : null}
           </div>

@@ -16,9 +16,10 @@ import type { UsagePeriod } from '../../command-center/header'
 import { openExternal } from '../billing/open-external'
 import { FALLBACK_PORTAL_BILLING_URL, useBillingState } from '../billing/use-billing-state'
 import { SettingsContent } from '../primitives'
-import { SettingsCard, SettingsOverview, SettingsPageDescription } from '../settings-card'
+import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
 
 import { type AgentUsageScope, loadUsageAnalytics } from './load'
+import { UsageModelsBreakdown } from './models-breakdown'
 
 const PERIODS: readonly UsagePeriod[] = [7, 30, 90]
 const ALL_AGENTS = 'all'
@@ -139,6 +140,22 @@ export function UsageSettings() {
   }, [agentId, machineAgents])
 
   const { error, loading, refresh, usage } = useAgentUsage(period, agentId, machineAgents)
+  const [modelsRefreshToken, setModelsRefreshToken] = useState(0)
+
+  const activeModelScope = useMemo(() => {
+    if (agentId === ALL_AGENTS) {
+      return undefined
+    }
+
+    const match = machineAgents.find(entry => entry.id === agentId)
+
+    return match ? agentScope(match) : undefined
+  }, [agentId, machineAgents])
+
+  const handleRefresh = useCallback(() => {
+    refresh()
+    setModelsRefreshToken(token => token + 1)
+  }, [refresh])
 
   return (
     <SettingsContent>
@@ -168,7 +185,7 @@ export function UsageSettings() {
             )}
           </div>
           <div className="global-settings-card-body usage-settings-panel">
-            <UsagePanel error={error} loading={loading} onRefresh={refresh} period={period} usage={usage} />
+            <UsagePanel error={error} loading={loading} onRefresh={handleRefresh} period={period} usage={usage} />
             <Button
               className="mt-3 text-(--portal-text-brand)"
               onClick={() => openExternal(billingUrl)}
@@ -181,6 +198,17 @@ export function UsageSettings() {
             </Button>
           </div>
         </SettingsCard>
+        <SettingsGroup title="Usage by Model">
+          <SettingsCard>
+            <div className="global-settings-card-body py-2">
+              <UsageModelsBreakdown
+                period={period}
+                refreshToken={modelsRefreshToken}
+                scope={activeModelScope}
+              />
+            </div>
+          </SettingsCard>
+        </SettingsGroup>
       </SettingsOverview>
     </SettingsContent>
   )

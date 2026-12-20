@@ -1,14 +1,59 @@
+import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
+import { isCaduceusDesktopHost } from '@/store/caduceus-app-updates'
+import {
+  $caduceusShellPrefs,
+  loadCaduceusShellPrefs,
+  updateCaduceusShellPrefs
+} from '@/store/caduceus-shell-prefs'
 import { notifyError } from '@/store/notifications'
 
 import { ToggleRow } from './primitives'
 
+function CaduceusShellPrefsRows() {
+  const prefs = useStore($caduceusShellPrefs)
+
+  useEffect(() => {
+    void loadCaduceusShellPrefs()
+  }, [])
+
+  const applyPatch = async (patch: { closeToTray?: boolean; launchAtLogin?: boolean }) => {
+    try {
+      await updateCaduceusShellPrefs(patch)
+    } catch (error) {
+      notifyError(error, 'Failed to update shell preference')
+    }
+  }
+
+  return (
+    <>
+      <ToggleRow
+        checked={prefs.closeToTray}
+        description="Hide Caduceus to the system tray instead of exiting when closing the window."
+        disabled={!prefs.loaded || prefs.saving}
+        label="Close to system tray"
+        onChange={closeToTray => void applyPatch({ closeToTray })}
+      />
+      {prefs.launchAtLoginSupported && (
+        <ToggleRow
+          checked={prefs.launchAtLogin}
+          description="Automatically start Caduceus when you sign in to your computer."
+          disabled={!prefs.loaded || prefs.saving}
+          label="Launch Caduceus at login"
+          onChange={launchAtLogin => void applyPatch({ launchAtLogin })}
+        />
+      )}
+    </>
+  )
+}
+
 export function MinimizeToTraySetting() {
   const { t } = useI18n()
   const c = t.settings.config
+  const caduceusHost = isCaduceusDesktopHost()
   const bridge = window.hermesDesktop?.minimizeToTray
   const [status, setStatus] = useState<{ enabled: boolean; available: boolean } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -55,6 +100,10 @@ export function MinimizeToTraySetting() {
       unsubscribe()
     }
   }, [bridge, load])
+
+  if (caduceusHost) {
+    return <CaduceusShellPrefsRows />
+  }
 
   if (!bridge) {
     return null

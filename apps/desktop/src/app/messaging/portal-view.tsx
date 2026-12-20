@@ -34,6 +34,7 @@ export interface MessagingPortalProps {
   onRevoke: (user: PairingUser) => void
   onSave: (platform: MessagingPlatformInfo) => void
   onTelegramApplied: (result: TelegramOnboardingApplyResponse) => void
+  onTest: (platform: MessagingPlatformInfo) => void
   onToggle: (platform: MessagingPlatformInfo, enabled: boolean) => void
   pendingByPlatform: Record<string, PairingUser[]>
   platforms: MessagingPlatformInfo[] | null
@@ -63,6 +64,7 @@ export function MessagingPortal({
   onRevoke,
   onSave,
   onTelegramApplied,
+  onTest,
   onToggle,
   pendingByPlatform,
   platforms,
@@ -185,6 +187,7 @@ export function MessagingPortal({
           onRevoke={onRevoke}
           onSave={() => onSave(activeSheet.platform)}
           onTelegramApplied={onTelegramApplied}
+          onTest={() => onTest(activeSheet.platform)}
           onToggle={enabled => onToggle(activeSheet.platform, enabled)}
           open={Boolean(sheetPlatform)}
           pending={pendingByPlatform[activeSheet.platform.id] ?? []}
