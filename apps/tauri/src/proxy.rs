@@ -1,4 +1,5 @@
 use crate::gateway::{strip_verbatim_prefix, GatewayClient};
+use crate::shell_prefs::{save_shell_prefs, SavedShellPrefs};
 use crate::updater::{
     CaduceusUpdateState, CaduceusUpdater, HermesBackendUpdateState, HermesBackendUpdater,
 };
@@ -16,10 +17,13 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::Manager;
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
@@ -50,6 +54,7 @@ pub struct ProxyConfig {
     pub app_handle: Option<Arc<OnceLock<tauri::AppHandle>>>,
     pub updater: Option<Arc<CaduceusUpdater>>,
     pub backend_updater: Option<Arc<HermesBackendUpdater>>,
+    pub close_to_tray: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Clone)]
@@ -248,7 +253,13 @@ fn build_proxy_router(state: Arc<ProxyState>) -> Router {
             post(handle_window_toggle_maximize),
         )
         .route("/__hermesbot/window/close", post(handle_window_close))
+        .route("/__hermesbot/window/focus", post(handle_window_focus))
         .route("/__hermesbot/window/state", get(handle_window_state))
+        .route(
+            "/__hermesbot/shell/prefs",
+            get(handle_shell_prefs_get).post(handle_shell_prefs_post),
+        )
+        .route("/__hermesbot/notify", post(handle_notify))
         .route("/__hermesbot/open-external", post(handle_open_external))
         .route("/__hermesbot/reveal-logs", post(handle_reveal_logs))
         .route("/__hermesbot/dialog/pick-folder", post(handle_pick_folder))
@@ -340,6 +351,127 @@ async fn handle_window_state(State(state): State<Arc<ProxyState>>) -> Response {
         .and_then(|win| win.is_maximized().ok())
         .unwrap_or(false);
     json_ok(serde_json::json!({ "maximized": maximized }))
+}
+
+async fn handle_window_focus(State(state): State<Arc<ProxyState>>) -> Response {
+    if let Some(win) = main_window(&state) {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+    json_ok(serde_json::json!({ "ok": true }))
+}
+
+fn current_shell_prefs_json(state: &ProxyState) -> serde_json::Value {
+    let close_to_tray = state
+        .config
+        .close_to_tray
+        .as_ref()
+        .map(|flag| flag.load(Ordering::Relaxed))
+        .unwrap_or(false);
+    let app = state.config.app_handle.as_ref().and_then(|slot| slot.get());
+    let launch_at_login_supported = app.is_some();
+    let launch_at_login = app
+        .and_then(|a| a.autolaunch().is_enabled().ok())
+        .unwrap_or(false);
+    serde_json::json!({
+        "closeToTray": close_to_tray,
+        "launchAtLogin": launch_at_login,
+        "launchAtLoginSupported": launch_at_login_supported,
+    })
+}
+
+async fn handle_shell_prefs_get(State(state): State<Arc<ProxyState>>) -> Response {
+    json_ok(current_shell_prefs_json(&state))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ShellPrefsPatchBody {
+    #[serde(default)]
+    close_to_tray: Option<bool>,
+    #[serde(default)]
+    launch_at_login: Option<bool>,
+}
+
+async fn handle_shell_prefs_post(
+    State(state): State<Arc<ProxyState>>,
+    body: Body,
+) -> Response {
+    let raw = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+    let patch: ShellPrefsPatchBody = if raw.is_empty() {
+        ShellPrefsPatchBody::default()
+    } else {
+        match serde_json::from_slice(&raw) {
+            Ok(v) => v,
+            Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload"),
+        }
+    };
+    if let Some(enabled) = patch.close_to_tray {
+        if let Some(flag) = &state.config.close_to_tray {
+            flag.store(enabled, Ordering::Relaxed);
+        }
+        if state.config.app_handle.is_some() {
+            let _ = save_shell_prefs(&SavedShellPrefs {
+                close_to_tray: enabled,
+            });
+        }
+    }
+    if let Some(enabled) = patch.launch_at_login {
+        if let Some(app) = state.config.app_handle.as_ref().and_then(|slot| slot.get()) {
+            let res = if enabled {
+                app.autolaunch().enable()
+            } else {
+                app.autolaunch().disable()
+            };
+            if let Err(err) = res {
+                let mut obj = current_shell_prefs_json(&state);
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert("error".to_string(), serde_json::Value::String(err.to_string()));
+                }
+                return json_ok(obj);
+            }
+        }
+    }
+    json_ok(current_shell_prefs_json(&state))
+}
+
+#[derive(Debug, Deserialize)]
+struct NotifyBody {
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+async fn handle_notify(State(state): State<Arc<ProxyState>>, body: Body) -> Response {
+    let raw = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+    let parsed: NotifyBody = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload"),
+    };
+    let title = parsed.title.trim();
+    if title.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Notification title must not be empty");
+    }
+    if let Some(app) = state.config.app_handle.as_ref().and_then(|slot| slot.get()) {
+        let mut builder = app.notification().builder().title(title);
+        if let Some(text) = parsed.body.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            builder = builder.body(text);
+        }
+        if let Err(err) = builder.show() {
+            return json_ok(serde_json::json!({
+                "ok": false,
+                "error": err.to_string(),
+            }));
+        }
+    }
+    json_ok(serde_json::json!({ "ok": true }))
 }
 
 async fn handle_gateway_status(State(state): State<Arc<ProxyState>>) -> Response {
@@ -2708,6 +2840,7 @@ mod tests {
                 app_handle: None,
                 updater: None,
                 backend_updater: None,
+                close_to_tray: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -2863,6 +2996,7 @@ mod tests {
                 app_handle: None,
                 updater: None,
                 backend_updater: Some(Arc::new(HermesBackendUpdater::new())),
+                close_to_tray: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -2948,6 +3082,7 @@ mod tests {
                 app_handle: None,
                 updater: None,
                 backend_updater: None,
+                close_to_tray: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -3018,6 +3153,7 @@ mod tests {
                 app_handle: None,
                 updater: None,
                 backend_updater: None,
+                close_to_tray: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -3210,6 +3346,7 @@ mod tests {
                 app_handle: None,
                 updater: None,
                 backend_updater: None,
+                close_to_tray: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -3275,6 +3412,7 @@ mod tests {
                 app_handle: None,
                 updater: None,
                 backend_updater: None,
+                close_to_tray: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -3344,6 +3482,7 @@ mod tests {
                 app_handle: None,
                 updater: None,
                 backend_updater: None,
+                close_to_tray: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -3376,6 +3515,113 @@ mod tests {
         assert_eq!(json["reconnected"], false);
 
         mock_server.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_shell_prefs_focus_and_notify_routes_enforce_csrf() {
+        let close_to_tray = Arc::new(AtomicBool::new(false));
+        let ep = crate::gateway::GatewayEndpoint {
+            api_origin: "http://127.0.0.1:64692".to_string(),
+            instance_id: "inst-shell".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
+        };
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: Arc::new(GatewayClient::with_endpoint(ep)),
+                dev_url: None,
+                static_dir: None,
+                session_token: "shell-tok".to_string(),
+                app_handle: None,
+                updater: None,
+                backend_updater: None,
+                close_to_tray: Some(close_to_tray.clone()),
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
+            hermes_home_override: None,
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+        let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{}", port);
+
+        for (path, body) in [
+            ("/__hermesbot/shell/prefs", r#"{"closeToTray":true}"#),
+            ("/__hermesbot/window/focus", "{}"),
+            ("/__hermesbot/notify", r#"{"title":"Hi","body":"There"}"#),
+        ] {
+            let resp = client
+                .post(format!("{}{}", base, path))
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .expect("unauth post");
+            assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        let get_resp = client
+            .get(format!("{}/__hermesbot/shell/prefs", base))
+            .header("X-Hermes-Session-Token", "shell-tok")
+            .send()
+            .await
+            .expect("get prefs");
+        assert_eq!(get_resp.status(), reqwest::StatusCode::OK);
+        let initial: serde_json::Value =
+            serde_json::from_str(&get_resp.text().await.unwrap()).unwrap();
+        assert_eq!(initial["closeToTray"], false);
+        assert_eq!(initial["launchAtLogin"], false);
+        assert_eq!(initial["launchAtLoginSupported"], false);
+
+        let post_resp = client
+            .post(format!("{}/__hermesbot/shell/prefs", base))
+            .header("X-Hermes-Session-Token", "shell-tok")
+            .header("content-type", "application/json")
+            .body(r#"{"closeToTray":true}"#)
+            .send()
+            .await
+            .expect("update prefs");
+        assert_eq!(post_resp.status(), reqwest::StatusCode::OK);
+        let updated: serde_json::Value =
+            serde_json::from_str(&post_resp.text().await.unwrap()).unwrap();
+        assert_eq!(updated["closeToTray"], true);
+        assert!(close_to_tray.load(Ordering::Relaxed));
+
+        let focus_resp = client
+            .post(format!("{}/__hermesbot/window/focus", base))
+            .header("X-Hermes-Session-Token", "shell-tok")
+            .send()
+            .await
+            .expect("focus window");
+        assert_eq!(focus_resp.status(), reqwest::StatusCode::OK);
+
+        let notify_resp = client
+            .post(format!("{}/__hermesbot/notify", base))
+            .header("X-Hermes-Session-Token", "shell-tok")
+            .header("content-type", "application/json")
+            .body(r#"{"title":"Turn ready","body":"Done"}"#)
+            .send()
+            .await
+            .expect("notify");
+        assert_eq!(notify_resp.status(), reqwest::StatusCode::OK);
+        let notify_json: serde_json::Value =
+            serde_json::from_str(&notify_resp.text().await.unwrap()).unwrap();
+        assert_eq!(notify_json["ok"], true);
+
         server.abort();
     }
 }

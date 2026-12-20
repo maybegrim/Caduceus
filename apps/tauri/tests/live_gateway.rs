@@ -31,6 +31,7 @@ async fn live_gateway_ticket_http_and_ws_proxy() {
         app_handle: None,
         updater: None,
         backend_updater: None,
+        close_to_tray: None,
     })
     .await
     .expect("start_proxy failed");

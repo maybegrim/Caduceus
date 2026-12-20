@@ -20,8 +20,10 @@
 import { LOCAL_CONNECTION_ID, randomUuid } from '@hermes/shared'
 
 import { sessionWindowKey } from '@/lib/browser-window'
+import { caduceusHostFetch } from '@/lib/caduceus-host-fetch'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
 import { flagTabAttention } from '@/store/browser-tab-attention'
+import { isCaduceusDesktopHost } from '@/store/caduceus-app-updates'
 import { $connection } from '@/store/session'
 import { runtimeSessionOwner } from '@/store/session-states'
 import { windowConnectionOverride, windowProfileOverride } from '@/store/windows'
@@ -373,6 +375,9 @@ function showWithConstructor(
   notification.onclick = () => {
     // A click on our own notification is the user's request to come back.
     window.focus()
+    if (isCaduceusDesktopHost()) {
+      void caduceusHostFetch('/__hermesbot/window/focus', { method: 'POST' })
+    }
     notification.close()
 
     if (focusSessionId) {
@@ -445,6 +450,26 @@ export async function showBrowserNotification(payload: BrowserNotifyPayload): Pr
   const title = payload.title || 'Hermes'
 
   flagTabAttention(title)
+
+  if (isCaduceusDesktopHost()) {
+    try {
+      const response = await caduceusHostFetch('/__hermesbot/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, body: payload.body })
+      })
+
+      if (response.ok) {
+        const result = (await response.json()) as { ok?: unknown }
+
+        if (result.ok === true) {
+          return true
+        }
+      }
+    } catch {
+      void 0
+    }
+  }
 
   if (!browserNotificationsAllowed()) {
     return false

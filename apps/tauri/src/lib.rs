@@ -1,5 +1,6 @@
 pub mod gateway;
 pub mod proxy;
+pub mod shell_prefs;
 pub mod updater;
 pub mod window_state;
 
@@ -7,9 +8,10 @@ use crate::gateway::GatewayClient;
 use crate::proxy::{start_proxy_stable, ProxyConfig};
 use crate::updater::{CaduceusUpdater, HermesBackendUpdater};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -91,6 +93,16 @@ pub fn run() {
     let app_slot: Arc<OnceLock<tauri::AppHandle>> = Arc::new(OnceLock::new());
     let updater = Arc::new(CaduceusUpdater::new());
     let backend_updater = Arc::new(HermesBackendUpdater::new());
+    let loaded_shell_prefs = shell_prefs::load_shell_prefs();
+    let close_to_tray = Arc::new(AtomicBool::new(loaded_shell_prefs.close_to_tray));
+    let quitting = Arc::new(AtomicBool::new(false));
+    let proxy_close_to_tray = close_to_tray.clone();
+    let event_close_to_tray = close_to_tray.clone();
+    let event_quitting = quitting.clone();
+    let tray_quitting = quitting.clone();
+    let tray_gateway = gateway.clone();
+    let tray_updater = updater.clone();
+    let tray_backend_updater = backend_updater.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -100,6 +112,11 @@ pub fn run() {
                 let _ = win.set_focus();
             }
         }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -115,6 +132,7 @@ pub fn run() {
                     app_handle: Some(app_slot.clone()),
                     updater: Some(updater.clone()),
                     backend_updater: Some(backend_updater.clone()),
+                    close_to_tray: Some(proxy_close_to_tray),
                 };
                 let (port, _handle) = start_proxy_stable(config)
                     .await
@@ -267,7 +285,7 @@ pub fn run() {
                         }
                     }
                 }
-                tauri::WindowEvent::CloseRequested { .. } => {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
                     let mut guard = match tracked_state.lock() {
                         Ok(g) => g,
                         Err(_) => return,
@@ -302,18 +320,42 @@ pub fn run() {
                             guard.1 = Instant::now();
                         }
                     }
+                    if event_close_to_tray.load(Ordering::Relaxed)
+                        && !event_quitting.load(Ordering::Relaxed)
+                    {
+                        api.prevent_close();
+                        let _ = win_for_events.hide();
+                    }
                 }
                 _ => {}
             });
 
             let show_item = MenuItem::with_id(app, "show", "Show Caduceus", true, None::<&str>)?;
+            let new_chat_item = MenuItem::with_id(app, "new-chat", "New Chat", true, None::<&str>)?;
+            let sep_1 = PredefinedMenuItem::separator(app)?;
+            let check_updates_item =
+                MenuItem::with_id(app, "check-updates", "Check for Updates", true, None::<&str>)?;
+            let restart_backend_item =
+                MenuItem::with_id(app, "restart-backend", "Restart Backend", true, None::<&str>)?;
+            let sep_2 = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Caduceus", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[
+                    &show_item,
+                    &new_chat_item,
+                    &sep_1,
+                    &check_updates_item,
+                    &restart_backend_item,
+                    &sep_2,
+                    &quit_item,
+                ],
+            )?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
                 .tooltip("Caduceus")
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
@@ -321,7 +363,44 @@ pub fn run() {
                             let _ = win.set_focus();
                         }
                     }
+                    "new-chat" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                            let _ = win.eval(
+                                "window.dispatchEvent(new CustomEvent('caduceus:new-chat'))",
+                            );
+                        }
+                    }
+                    "check-updates" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                        let app_handle = app.clone();
+                        let u = tray_updater.clone();
+                        let bu = tray_backend_updater.clone();
+                        let gw = tray_gateway.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = u.check(&app_handle).await;
+                            if let Ok(client) = reqwest::Client::builder()
+                                .redirect(reqwest::redirect::Policy::none())
+                                .build()
+                            {
+                                let _ = bu.check(&gw, &client).await;
+                            }
+                        });
+                    }
+                    "restart-backend" => {
+                        let gw = tray_gateway.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = gw.restart_owner(false).await;
+                        });
+                    }
                     "quit" => {
+                        tray_quitting.store(true, Ordering::Relaxed);
                         app.exit(0);
                     }
                     _ => {}

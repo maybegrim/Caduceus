@@ -544,4 +544,56 @@ describe('installBrowserNotifications', () => {
 
     expect(port.postMessage).toHaveBeenCalledWith(beforeTab)
   })
+
+  it('sends native OS notifications and focus pings inside Caduceus desktop host', async () => {
+    const win = window as unknown as {
+      __HERMESBOT_FRAMELESS__?: boolean
+      __HERMESBOT_SESSION_TOKEN__?: string
+    }
+    win.__HERMESBOT_FRAMELESS__ = true
+    win.__HERMESBOT_SESSION_TOKEN__ = 'notif-tok'
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false }), { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+
+    try {
+      const ok = await notifications.showBrowserNotification({ body: 'Ready now', title: 'Bot done' })
+      expect(ok).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/__hermesbot/notify',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ title: 'Bot done', body: 'Ready now' }),
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            'X-Hermes-Session-Token': 'notif-tok'
+          })
+        })
+      )
+
+      FakeNotification.permission = 'granted'
+      const fellBack = await notifications.showBrowserNotification({ body: 'Fallback', title: 'Web toast' })
+      expect(fellBack).toBe(true)
+      expect(created).toHaveLength(1)
+      created[0].onclick?.()
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/__hermesbot/window/focus',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ 'X-Hermes-Session-Token': 'notif-tok' })
+        })
+      )
+    } finally {
+      delete win.__HERMESBOT_FRAMELESS__
+      delete win.__HERMESBOT_SESSION_TOKEN__
+    }
+  })
 })

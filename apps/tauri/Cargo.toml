@@ -17,6 +17,8 @@ tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "sync", "fs"] }
 axum = { version = "0.8", features = ["ws", "multipart"] }
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
