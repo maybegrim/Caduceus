@@ -17,14 +17,13 @@ import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
 import { Activity, Brain, Clock, Download, Loader2, MessageSquarePlus, Palette, Pin, Settings, Terminal, X } from '@/lib/icons'
 import { HermesBotBrainTab } from './hermesbot-bot-brain-tab'
 import { isBotPinnedInSidebar } from './hermesbot-pinned-bots'
-import { resolveBotAccentColor } from '@/lib/winkfold-spec'
 import { $botMeta, $lastRoster, saveBotMeta } from '@/plugins/hermes-bots/data'
 import { botRosterMeta } from '@/plugins/hermes-bots/routing'
 import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
-import { $portalAgentAvatars, resolvePortalAgentAvatar, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
-import { $profileColors, setProfileColor } from '@/store/profile'
+import { $portalAgentAvatars, portalAgentAvatarKey, resolvePortalAgentAvatar, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
+import { $profileColors, normalizeProfileKey, setProfileColor } from '@/store/profile'
 import { runExportProfileFlow } from '@/store/profile-share'
 
 interface HermesBotCustomizePopoverProps {
@@ -53,7 +52,12 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
   )
   const meta = botRosterMeta(bot, botMetaMap)
   const resolvedAvatar = resolvePortalAgentAvatar(profile, portalAvatars, profileColors, undefined, connectionId)
-  const resolvedColor = resolveBotAccentColor(profile, connectionId, meta?.color)
+  const normalizedProfile = normalizeProfileKey(profile)
+  const scopedKey = portalAgentAvatarKey(normalizedProfile, connectionId)
+  const isLocalScope = !connectionId || connectionId.trim() === '' || connectionId.trim() === 'local'
+  const storedColor = portalAvatars[scopedKey]?.color?.trim() || ''
+  const profileSavedColor = isLocalScope ? (profileColors[normalizedProfile]?.trim() || '') : ''
+  const explicitSavedColor = meta?.color?.trim() || storedColor || profileSavedColor || null
 
   const initialTitle = meta?.title?.trim() || ''
   const initialDescription = (meta?.description ?? bot.description ?? '').trim()
@@ -115,13 +119,27 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
   }
 
   const handleColorChange = (nextColor: string) => {
-    setPortalAgentAvatar(profile, { color: nextColor }, connectionId)
+    const cleaned = nextColor.trim()
 
-    if (!connectionId || connectionId === 'local') {
-      setProfileColor(profile, nextColor)
+    if (!cleaned) {
+      setPortalAgentAvatar(profile, { color: null }, connectionId)
+
+      if (!connectionId || connectionId === 'local') {
+        setProfileColor(profile, null)
+      }
+
+      void saveBotMeta(bot, { color: undefined, custom: true })
+
+      return
     }
 
-    void saveBotMeta(bot, { color: nextColor, custom: true })
+    setPortalAgentAvatar(profile, { color: cleaned }, connectionId)
+
+    if (!connectionId || connectionId === 'local') {
+      setProfileColor(profile, cleaned)
+    }
+
+    void saveBotMeta(bot, { color: cleaned, custom: true })
   }
 
   const handleNewThread = () => {
@@ -354,7 +372,7 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
       ) : tab === 'avatar' ? (
         <div className="hb-bot-popover-picker">
           <WinkfoldAvatarPicker
-            color={resolvedColor}
+            color={explicitSavedColor}
             onColor={handleColorChange}
             onShape={handleShapeChange}
             profile={profile}

@@ -365,7 +365,9 @@ export function resolveWinkfoldSpec(
   if (parsed) {
     const item = findCatalogItem(parsed.pack, parsed.slug) ?? defaultWinkfoldItemFor(key)
     const accentColor =
-      options?.color?.trim() || paletteAccentColor(parsed.palette, key) || deterministicAccentFor(key, item)
+      options?.color?.trim() ||
+      paletteAccentColor(parsed.palette, key) ||
+      (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(key, item))
 
     return {
       ...parsed,
@@ -384,7 +386,10 @@ export function resolveWinkfoldSpec(
         : undefined
 
     return {
-      accentColor: options.color?.trim() || paletteAccentColor(palette, key) || deterministicAccentFor(key, item),
+      accentColor:
+        options.color?.trim() ||
+        paletteAccentColor(palette, key) ||
+        (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(key, item)),
       avatarId: item.id,
       explicit: false,
       item,
@@ -404,7 +409,8 @@ export function resolveWinkfoldSpec(
       const uiShape: WinkfoldUiShape = orbMatch[2] ? 'circle' : (options?.defaultShape ?? 'squircle')
 
       return {
-        accentColor: options?.color?.trim() || deterministicAccentFor(key, item),
+        accentColor:
+          options?.color?.trim() || (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(key, item)),
         avatarId: item.id,
         explicit: false,
         item,
@@ -453,7 +459,9 @@ export function resolveWinkfoldSpec(
 
   return {
     accentColor:
-      explicitColor || paletteAccentColor(palette, saltedSeed) || deterministicAccentFor(saltedSeed, item),
+      explicitColor ||
+      paletteAccentColor(palette, saltedSeed) ||
+      (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(saltedSeed, item)),
     avatarId: item.id,
     explicit: false,
     item,

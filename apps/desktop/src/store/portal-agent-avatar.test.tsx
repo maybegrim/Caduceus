@@ -173,7 +173,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     expect(packTabs).toHaveLength(8)
 
     const paletteButtons = screen.getByRole('group', { name: 'Color palette' }).querySelectorAll('button')
-    expect(paletteButtons).toHaveLength(24)
+    expect(paletteButtons).toHaveLength(25)
 
     fireEvent.click(screen.getByRole('button', { name: 'Electric Violet' }))
     expect(onColor).toHaveBeenCalledWith('#8B5CF6')

@@ -103,7 +103,7 @@ function AvatarStyleTab({
       <div className="w-full" data-slot="bot-orb-picker-frame">
         <WinkfoldAvatarPicker
           color={color}
-          onColor={nextColor => onColor(nextColor)}
+          onColor={nextColor => onColor(nextColor || null)}
           onShape={nextSpec => {
             onImage(null)
             onShape(nextSpec)
@@ -128,7 +128,7 @@ function AvatarStyleTab({
           color={color ?? avatarColor(null, pickerName)}
           index={orbIndex}
           inverted={orbInverted}
-          onColor={nextColor => onColor(nextColor)}
+          onColor={nextColor => onColor(nextColor || null)}
           onIndex={nextIndex => {
             onImage(null)
             onShape(formatOrbShape(nextIndex, orbInverted))

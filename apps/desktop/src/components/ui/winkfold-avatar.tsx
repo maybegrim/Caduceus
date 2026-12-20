@@ -208,7 +208,7 @@ function shapeRadius(shape: WinkfoldUiShape): string {
 }
 
 function isTransparentSilhouettePack(pack: WinkfoldPack): boolean {
-  return pack === 'pixels' || pack === 'stamps' || pack === 'bloom'
+  return pack === 'pixels' || pack === 'stamps' || pack === 'bloom' || pack === 'bauhaus'
 }
 
 export const WinkfoldAvatar = memo(function WinkfoldAvatar({
@@ -304,8 +304,19 @@ export const WinkfoldAvatar = memo(function WinkfoldAvatar({
   const hexOverride = toWinkfoldHex(effectiveColor)
   const accentHex = hexOverride ?? toWinkfoldHex(resolved.accentColor) ?? resolved.item.defaultBg
   const colorsProp = useMemo(
-    () => (hexOverride ? [hexOverride] : effectivePalette ? effectivePalette : [accentHex]),
-    [accentHex, effectivePalette, hexOverride]
+    () =>
+      resolved.pack === 'bauhaus'
+        ? hexOverride
+          ? [hexOverride]
+          : effectivePalette
+            ? effectivePalette
+            : undefined
+        : hexOverride
+          ? [hexOverride]
+          : effectivePalette
+            ? effectivePalette
+            : [accentHex],
+    [accentHex, effectivePalette, hexOverride, resolved.pack]
   )
 
   const statusDots: Array<'error' | 'needs-input' | 'unread'> = []
@@ -377,7 +388,7 @@ export const WinkfoldAvatar = memo(function WinkfoldAvatar({
             motion={finalMotion}
             name={key}
             reaction={finalReaction}
-            shape={toWinkfoldAvatarShape(resolved.shape)}
+            shape={resolved.pack === 'bauhaus' ? 'auto' : toWinkfoldAvatarShape(resolved.shape)}
             size={size}
             variant={resolved.pack}
           />

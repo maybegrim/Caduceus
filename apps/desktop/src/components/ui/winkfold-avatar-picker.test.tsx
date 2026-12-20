@@ -168,17 +168,97 @@ describe('WinkfoldAvatarPicker', () => {
     }
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bauhaus' }))
-    expect(screen.getByRole('group', { name: 'Avatar shape' })).toBeTruthy()
-    expect(screen.getByRole('group', { name: 'Winkfold characters' }).querySelectorAll('button')).toHaveLength(25)
+    expect(screen.getByRole('group', { name: 'Avatar shape' }).textContent).toContain('Freeform silhouette')
+    const bauhausGrid = screen.getByRole('group', { name: 'Winkfold characters' })
+    const bauhausButtons = bauhausGrid.querySelectorAll('button')
+    expect(bauhausButtons).toHaveLength(25)
+
+    const firstBauhausSvg = bauhausButtons[0]!.querySelector('svg')
+    expect(firstBauhausSvg?.getAttribute('data-wf-shape')).toBe('auto')
+    expect(firstBauhausSvg?.querySelector('rect[width="100"][height="100"]')).toBeNull()
+    expect(bauhausButtons[0]!.querySelector('span')?.className).toContain('overflow-visible')
+    expect(bauhausButtons[0]!.innerHTML).toContain('#FFD531')
+    expect(bauhausButtons[1]!.innerHTML).toContain('#C5DA62')
+    expect(bauhausButtons[2]!.innerHTML).toContain('#F599B6')
+
+    const onColor = vi.fn()
+    cleanup()
+
+    render(
+      <WinkfoldAvatarPicker
+        color="#8B5CF6"
+        onColor={onColor}
+        onShape={onShape}
+        profile="scout"
+        shape="winkfold:bauhaus:dizzy:squircle"
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Default colors' }))
+    expect(onColor).toHaveBeenLastCalledWith('')
+    expect(onShape).toHaveBeenLastCalledWith('winkfold:bauhaus:dizzy:squircle')
 
     cleanup()
 
-    const bauhausSlug = getPackCatalog('bauhaus')[0]!.slug
-    const bauhaus = render(
-      <WinkfoldAvatar color="#A855F7" profile="scout" shape={`winkfold:bauhaus:${bauhausSlug}:squircle`} />
+    const bauhausNative = render(<WinkfoldAvatar profile="scout" shape="winkfold:bauhaus:dizzy:squircle" />)
+    expect(bauhausNative.container.querySelector('.hb-wf-avatar-frame')?.className).toContain('overflow-visible')
+    expect(bauhausNative.container.querySelector('.hb-wf-avatar-frame')?.getAttribute('style')).toBeNull()
+    expect(bauhausNative.container.querySelector('[data-winkfold-pack="bauhaus"]')).toBeTruthy()
+    expect(bauhausNative.container.querySelector('svg')?.getAttribute('data-wf-shape')).toBe('auto')
+    expect(bauhausNative.container.querySelector('svg rect[width="100"][height="100"]')).toBeNull()
+    expect(bauhausNative.container.innerHTML).toContain('#FFD531')
+    bauhausNative.unmount()
+
+    const bauhausRecolored = render(
+      <WinkfoldAvatar color="#10B981" profile="scout" shape="winkfold:bauhaus:dizzy:squircle" />
     )
-    expect(bauhaus.container.querySelector('.hb-wf-avatar-frame')?.className).toContain('overflow-hidden')
-    expect(bauhaus.container.querySelector('[data-winkfold-pack="bauhaus"]')).toBeTruthy()
-    bauhaus.unmount()
+    expect(bauhausRecolored.container.querySelector('svg')?.getAttribute('data-wf-shape')).toBe('auto')
+    expect(bauhausRecolored.container.innerHTML).toContain('#10B981')
+    bauhausRecolored.unmount()
+  })
+
+  it('preserves native Bauhaus preview when switching tabs and clears synthetic color on pick', () => {
+    const onColor = vi.fn()
+    const onShape = vi.fn()
+
+    render(
+      <WinkfoldAvatarPicker
+        color="#64748B"
+        onColor={onColor}
+        onShape={onShape}
+        profile="scout"
+        shape="winkfold:doodles:starry-grin:squircle"
+      />
+    )
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Bauhaus' }))
+    const dizzyButton = screen.getByRole('button', { name: 'Dizzy' })
+    expect(dizzyButton.innerHTML).toContain('#FFD531')
+
+    fireEvent.click(dizzyButton)
+    expect(onColor).toHaveBeenCalledWith('')
+    expect(onShape).toHaveBeenCalledWith('winkfold:bauhaus:dizzy:squircle')
+  })
+
+  it('preserves explicit custom color picked in the session on Bauhaus characters', () => {
+    const onColor = vi.fn()
+    const onShape = vi.fn()
+
+    render(
+      <WinkfoldAvatarPicker
+        onColor={onColor}
+        onShape={onShape}
+        profile="scout"
+        shape="winkfold:doodles:starry-grin:squircle"
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Emerald' }))
+    expect(onColor).toHaveBeenLastCalledWith('#10B981')
+
+    onColor.mockClear()
+    fireEvent.click(screen.getByRole('tab', { name: 'Bauhaus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Dizzy' }))
+    expect(onColor).not.toHaveBeenCalled()
+    expect(onShape).toHaveBeenLastCalledWith('winkfold:bauhaus:dizzy:squircle')
   })
 })

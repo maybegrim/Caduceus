@@ -65,6 +65,7 @@ export function WinkfoldAvatarPicker({
   const resolved = resolveWinkfoldSpec(profile, shape, { color })
   const [activePack, setActivePack] = useState<WinkfoldPack>(resolved.pack)
   const [query, setQuery] = useState('')
+  const [userPickedColor, setUserPickedColor] = useState(false)
 
   const items = useMemo(() => {
     const packItems = getPackCatalog(activePack)
@@ -109,11 +110,19 @@ export function WinkfoldAvatarPicker({
 
   const commitColor = (hex: string) => {
     const normalized = hex.toUpperCase()
+    setUserPickedColor(true)
     setHexDraft(normalized)
     emitSpec({ palette: null })
     onColor?.(normalized)
   }
 
+  const commitDefaultColor = () => {
+    setUserPickedColor(false)
+    emitSpec({ palette: null })
+    onColor?.('')
+  }
+
+  const isDefaultColorActive = !explicitHex && !resolved.palette
   const isCustomActive =
     Boolean(explicitHex) && !WINKFOLD_AVATAR_SWATCHES.some(entry => entry.hex.toLowerCase() === explicitHex!.toLowerCase())
 
@@ -169,35 +178,56 @@ export function WinkfoldAvatarPicker({
 
       <div className="flex flex-col gap-2">
         <div aria-label="Avatar shape" className="inline-flex items-center gap-1" role="group">
-          {WINKFOLD_SHAPES.map(entry => {
-            const active = entry.id === resolved.shape
+          {activePack === 'bauhaus' ? (
+            <span className="rounded-md border border-(--ui-stroke-secondary) bg-(--chrome-action-hover) px-2 py-0.5 text-xs text-(--ui-text-secondary)">
+              Freeform silhouette
+            </span>
+          ) : (
+            WINKFOLD_SHAPES.map(entry => {
+              const active = entry.id === resolved.shape
 
-            return (
-              <button
-                aria-pressed={active}
-                className={cn(
-                  'rounded-md border px-2 py-0.5 text-xs transition-colors',
-                  active
-                    ? 'border-(--ui-accent) bg-(--chrome-action-hover) text-(--ui-text-primary)'
-                    : 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'
-                )}
-                key={entry.id}
-                onClick={() => emitSpec({ shape: entry.id })}
-                type="button"
-              >
-                {entry.label}
-              </button>
-            )
-          })}
+              return (
+                <button
+                  aria-pressed={active}
+                  className={cn(
+                    'rounded-md border px-2 py-0.5 text-xs transition-colors',
+                    active
+                      ? 'border-(--ui-accent) bg-(--chrome-action-hover) text-(--ui-text-primary)'
+                      : 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'
+                  )}
+                  key={entry.id}
+                  onClick={() => emitSpec({ shape: entry.id })}
+                  type="button"
+                >
+                  {entry.label}
+                </button>
+              )
+            })
+          )}
         </div>
 
         {!disableColors ? (
           <div aria-label="Color palette" className="flex flex-col gap-1.5" role="group">
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                aria-label="Default colors"
+                aria-pressed={isDefaultColorActive}
+                className={cn(
+                  'size-5 rounded-full border transition-transform hover:scale-110',
+                  isDefaultColorActive ? 'scale-110 border-white ring-2 ring-(--ui-accent)' : 'border-black/20'
+                )}
+                onClick={commitDefaultColor}
+                style={{
+                  background:
+                    'conic-gradient(#FFD531 0deg 90deg, #C5DA62 90deg 180deg, #A1CAD7 180deg 270deg, #F599B6 270deg 360deg)'
+                }}
+                title="Default pack colors"
+                type="button"
+              />
               {WINKFOLD_AVATAR_SWATCHES.map(entry => {
                 const active = explicitHex
                   ? explicitHex.toLowerCase() === entry.hex.toLowerCase()
-                  : pickerHex.toLowerCase() === entry.hex.toLowerCase()
+                  : resolved.pack !== 'bauhaus' && pickerHex.toLowerCase() === entry.hex.toLowerCase()
 
                 return (
                   <button
@@ -273,6 +303,22 @@ export function WinkfoldAvatarPicker({
         >
           {items.map(item => {
             const selected = item.id === resolved.avatarId
+            const isTransparent =
+              item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom' || item.pack === 'bauhaus'
+            const isBauhaus = item.pack === 'bauhaus'
+            const showNativeBauhaus =
+              isBauhaus && !userPickedColor && (resolved.pack !== 'bauhaus' || (!explicitHex && !resolved.palette))
+            const cellColors = isBauhaus
+              ? showNativeBauhaus
+                ? undefined
+                : explicitHex
+                  ? [explicitHex]
+                  : resolved.palette
+                    ? resolved.palette
+                    : undefined
+              : explicitHex
+                ? [explicitHex]
+                : (resolved.palette ?? [resolved.accentColor])
 
             return (
               <button
@@ -285,19 +331,24 @@ export function WinkfoldAvatarPicker({
                     : 'border-transparent'
                 )}
                 key={item.id}
-                onClick={() => emitSpec({ pack: item.pack, slug: item.slug })}
+                onClick={() => {
+                  if (showNativeBauhaus) {
+                    emitSpec({ pack: item.pack, palette: null, slug: item.slug })
+                    onColor?.('')
+                  } else {
+                    emitSpec({ pack: item.pack, slug: item.slug })
+                  }
+                }}
                 title={item.name}
                 type="button"
               >
                 <span
                   className={cn(
                     'inline-flex size-9 items-center justify-center',
-                    item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom'
-                      ? 'overflow-visible'
-                      : 'overflow-hidden'
+                    isTransparent ? 'overflow-visible' : 'overflow-hidden'
                   )}
                   style={
-                    item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom'
+                    isTransparent
                       ? undefined
                       : {
                           borderRadius:
@@ -307,12 +358,12 @@ export function WinkfoldAvatarPicker({
                 >
                   <Avatar
                     avatar={item.id}
-                    colors={explicitHex ? [explicitHex] : (resolved.palette ?? [resolved.accentColor])}
+                    colors={cellColors}
                     embedStyles={false}
                     interactive={false}
                     motion="hover"
                     name={profile || item.slug}
-                    shape={toWinkfoldAvatarShape(resolved.shape)}
+                    shape={isBauhaus ? 'auto' : toWinkfoldAvatarShape(resolved.shape)}
                     size={36}
                     variant={item.pack}
                   />
