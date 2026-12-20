@@ -1823,20 +1823,6 @@ export type { PixelIconName } from '@/lib/pixel-icon-registry'
 export { PORTAL_AGENT_MASKS, portalAgentSwatch } from '@/lib/portal-profile-color'
 export { PROFILE_SWATCHES, profileColor, profileColorSoft } from '@/lib/profile-color'
 export {
-  BLOU_EXPRESSIONS,
-  BLOU_SHAPES,
-  formatBloubSlug,
-  isBloubFamilyPack,
-  parseBloubSlug,
-  PLUSH_CHARACTER_PRESETS,
-  type BloubCatalogItem,
-  type BloubExpressionInfo,
-  type BloubFamilyPack,
-  type BloubShapeInfo,
-  type ParsedBloubSlug,
-  type PlushPresetInfo
-} from '@/lib/bloub-catalog'
-export {
   formatWinkfoldSpec,
   getPackCatalog,
   isWinkfoldSpec,

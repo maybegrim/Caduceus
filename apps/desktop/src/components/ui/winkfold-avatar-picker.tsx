@@ -1,17 +1,10 @@
 import '@winkfold/avatars/styles.css'
 
-import type { ExpressionId } from '@meowsora/bloub'
 import { Avatar } from '@winkfold/avatars'
 import { useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import {
-  BLOU_EXPRESSIONS,
-  formatBloubSlug,
-  isBloubFamilyPack,
-  parseBloubSlug
-} from '@/lib/bloub-catalog'
 import { cn } from '@/lib/utils'
 import {
   formatWinkfoldSpec,
@@ -26,8 +19,6 @@ import {
   type WinkfoldPaletteName,
   type WinkfoldUiShape
 } from '@/lib/winkfold-spec'
-
-import { BloubAvatarRenderer } from './bloub-avatar-renderer'
 
 const HEX6_RE = /^#[\da-f]{6}$/i
 const HEX3_RE = /^#([\da-f])([\da-f])([\da-f])$/i
@@ -74,14 +65,6 @@ export function WinkfoldAvatarPicker({
   const resolved = resolveWinkfoldSpec(profile, shape, { color })
   const [activePack, setActivePack] = useState<WinkfoldPack>(resolved.pack)
   const [query, setQuery] = useState('')
-  const [pendingExpression, setPendingExpression] = useState<ExpressionId>(() =>
-    isBloubFamilyPack(resolved.pack) ? (parseBloubSlug(resolved.slug).expression ?? 'neutral') : 'neutral'
-  )
-  const activeIsBloub = isBloubFamilyPack(activePack)
-  const activeExpression: ExpressionId =
-    activeIsBloub && resolved.pack === activePack
-      ? (parseBloubSlug(resolved.slug).expression ?? 'neutral')
-      : pendingExpression
 
   const items = useMemo(() => {
     const packItems = getPackCatalog(activePack)
@@ -111,24 +94,9 @@ export function WinkfoldAvatarPicker({
     onShape(spec)
   }
 
-  const handleSelectExpression = (expr: ExpressionId) => {
-    setPendingExpression(expr)
-
-    if (resolved.pack === activePack && isBloubFamilyPack(activePack)) {
-      emitSpec({ pack: activePack, palette: null, slug: formatBloubSlug(resolved.slug, expr) })
-    } else if (isBloubFamilyPack(activePack)) {
-      const targetItem = items[0] ?? getPackCatalog(activePack)[0]
-
-      if (targetItem) {
-        emitSpec({ pack: targetItem.pack, palette: null, slug: formatBloubSlug(targetItem.slug, expr) })
-      }
-    }
-  }
-
   const handleRandomize = () => {
     const pick = randomWinkfoldSpec(activePack, resolved.avatarId)
-    const nextSlug = isBloubFamilyPack(pick.pack) ? formatBloubSlug(pick.slug, activeExpression) : pick.slug
-    emitSpec({ pack: pick.pack, slug: nextSlug })
+    emitSpec({ pack: pick.pack, slug: pick.slug })
   }
 
   const explicitHex = normalizeHex6(color)
@@ -200,53 +168,28 @@ export function WinkfoldAvatarPicker({
       </div>
 
       <div className="flex flex-col gap-2">
-        {activeIsBloub ? (
-          <div aria-label="Expression" className="flex flex-wrap items-center gap-1" role="group">
-            {BLOU_EXPRESSIONS.map(entry => {
-              const active = entry.id === activeExpression
+        <div aria-label="Avatar shape" className="inline-flex items-center gap-1" role="group">
+          {WINKFOLD_SHAPES.map(entry => {
+            const active = entry.id === resolved.shape
 
-              return (
-                <button
-                  aria-pressed={active}
-                  className={cn(
-                    'rounded-md border px-1.5 py-0.5 text-[11px] transition-colors',
-                    active
-                      ? 'border-(--ui-accent) bg-(--chrome-action-hover) text-(--ui-text-primary)'
-                      : 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'
-                  )}
-                  key={entry.id}
-                  onClick={() => handleSelectExpression(entry.id)}
-                  type="button"
-                >
-                  {entry.label}
-                </button>
-              )
-            })}
-          </div>
-        ) : (
-          <div aria-label="Avatar shape" className="inline-flex items-center gap-1" role="group">
-            {WINKFOLD_SHAPES.map(entry => {
-              const active = entry.id === resolved.shape
-
-              return (
-                <button
-                  aria-pressed={active}
-                  className={cn(
-                    'rounded-md border px-2 py-0.5 text-xs transition-colors',
-                    active
-                      ? 'border-(--ui-accent) bg-(--chrome-action-hover) text-(--ui-text-primary)'
-                      : 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'
-                  )}
-                  key={entry.id}
-                  onClick={() => emitSpec({ shape: entry.id })}
-                  type="button"
-                >
-                  {entry.label}
-                </button>
-              )
-            })}
-          </div>
-        )}
+            return (
+              <button
+                aria-pressed={active}
+                className={cn(
+                  'rounded-md border px-2 py-0.5 text-xs transition-colors',
+                  active
+                    ? 'border-(--ui-accent) bg-(--chrome-action-hover) text-(--ui-text-primary)'
+                    : 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary) hover:text-(--ui-text-primary)'
+                )}
+                key={entry.id}
+                onClick={() => emitSpec({ shape: entry.id })}
+                type="button"
+              >
+                {entry.label}
+              </button>
+            )
+          })}
+        </div>
 
         {!disableColors ? (
           <div aria-label="Color palette" className="flex flex-col gap-1.5" role="group">
@@ -330,9 +273,6 @@ export function WinkfoldAvatarPicker({
         >
           {items.map(item => {
             const selected = item.id === resolved.avatarId
-            const itemIsBloub = isBloubFamilyPack(item.pack)
-            const transparentPack =
-              itemIsBloub || item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom'
 
             return (
               <button
@@ -345,23 +285,19 @@ export function WinkfoldAvatarPicker({
                     : 'border-transparent'
                 )}
                 key={item.id}
-                onClick={() =>
-                  emitSpec({
-                    pack: item.pack,
-                    palette: itemIsBloub ? null : resolved.palette,
-                    slug: itemIsBloub ? formatBloubSlug(item.slug, activeExpression) : item.slug
-                  })
-                }
+                onClick={() => emitSpec({ pack: item.pack, slug: item.slug })}
                 title={item.name}
                 type="button"
               >
                 <span
                   className={cn(
                     'inline-flex size-9 items-center justify-center',
-                    transparentPack ? 'overflow-visible' : 'overflow-hidden'
+                    item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom'
+                      ? 'overflow-visible'
+                      : 'overflow-hidden'
                   )}
                   style={
-                    transparentPack
+                    item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom'
                       ? undefined
                       : {
                           borderRadius:
@@ -369,30 +305,17 @@ export function WinkfoldAvatarPicker({
                         }
                   }
                 >
-                  {isBloubFamilyPack(item.pack) ? (
-                    <BloubAvatarRenderer
-                      ariaLabel={item.name}
-                      color={explicitHex}
-                      fallbackColor={item.pack === 'bloub' ? (resolved.accentColor || item.defaultBg) : item.defaultBg}
-                      frozen
-                      interactive={false}
-                      pack={item.pack}
-                      size={36}
-                      slug={formatBloubSlug(item.slug, activeExpression)}
-                    />
-                  ) : (
-                    <Avatar
-                      avatar={item.id}
-                      colors={explicitHex ? [explicitHex] : (resolved.palette ?? [resolved.accentColor])}
-                      embedStyles={false}
-                      interactive={false}
-                      motion="hover"
-                      name={profile || item.slug}
-                      shape={toWinkfoldAvatarShape(resolved.shape)}
-                      size={36}
-                      variant={item.pack}
-                    />
-                  )}
+                  <Avatar
+                    avatar={item.id}
+                    colors={explicitHex ? [explicitHex] : (resolved.palette ?? [resolved.accentColor])}
+                    embedStyles={false}
+                    interactive={false}
+                    motion="hover"
+                    name={profile || item.slug}
+                    shape={toWinkfoldAvatarShape(resolved.shape)}
+                    size={36}
+                    variant={item.pack}
+                  />
                 </span>
               </button>
             )

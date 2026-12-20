@@ -1,3 +1,5 @@
+import type { AvatarPack } from '@winkfold/avatars'
+
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import {
   formatWinkfoldSpec,
@@ -7,14 +9,13 @@ import {
   randomWinkfoldSpec,
   resolveWinkfoldSpec,
   type ResolvedWinkfoldSpec,
-  type WinkfoldPack,
   type WinkfoldPalette,
   type WinkfoldUiShape
 } from '@/lib/winkfold-spec'
 import { persistPortalAgentAppearance } from '@/store/portal-agent-avatar-sync'
 
 export interface CaduceusAvatarPrefs {
-  defaultPack: 'all' | WinkfoldPack
+  defaultPack: 'all' | AvatarPack
   defaultShape: WinkfoldUiShape
   defaultPalette: 'auto' | WinkfoldPalette
   seedSalt: number
@@ -33,7 +34,7 @@ function sanitizeCaduceusAvatarPrefs(value: unknown): CaduceusAvatarPrefs {
   }
 
   const raw = value as Record<string, unknown>
-  const defaultPack: 'all' | WinkfoldPack =
+  const defaultPack: 'all' | AvatarPack =
     raw.defaultPack === 'all' || isWinkfoldPack(raw.defaultPack)
       ? raw.defaultPack
       : DEFAULT_CADUCEUS_AVATAR_PREFS.defaultPack

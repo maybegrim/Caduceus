@@ -6,7 +6,6 @@ import { Avatar, type AvatarMotion, type ProfileReaction } from '@winkfold/avata
 import { type CSSProperties, memo, useMemo } from 'react'
 
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { isBloubFamilyPack } from '@/lib/bloub-catalog'
 import { cn } from '@/lib/utils'
 import {
   resolveWinkfoldSpec,
@@ -19,8 +18,6 @@ import { $caduceusAvatarPrefs } from '@/store/caduceus-avatar-prefs'
 import { $portalAgentAvatars, $portalAgentPhotos, portalAgentAvatarKey } from '@/store/portal-agent-avatar'
 import { $profileColors, normalizeProfileKey } from '@/store/profile'
 import { $profileDotStateByScope, profileDotSummaryFor } from '@/store/profile-dot-state'
-
-import { BloubAvatarRenderer } from './bloub-avatar-renderer'
 
 export type WinkfoldBotActivity =
   | 'delegating'
@@ -361,21 +358,6 @@ export const WinkfoldAvatar = memo(function WinkfoldAvatar({
           src={usableImage}
           style={{ borderRadius: shapeRadius(resolved.shape) }}
         />
-      ) : isBloubFamilyPack(resolved.pack) ? (
-        <span className="hb-wf-avatar-frame inline-flex size-full items-center justify-center overflow-visible">
-          <BloubAvatarRenderer
-            activity={effectiveActivity}
-            ariaLabel={resolved.item.name}
-            color={hexOverride}
-            faceAttribute={omitFaceAttribute ? undefined : faceName}
-            fallbackColor={accentHex}
-            interactive={interactive}
-            motion={finalMotion}
-            pack={resolved.pack}
-            size={size}
-            slug={resolved.slug}
-          />
-        </span>
       ) : (
         <span
           className={cn(

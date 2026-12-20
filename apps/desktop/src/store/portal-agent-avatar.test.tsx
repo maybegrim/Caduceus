@@ -170,7 +170,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     )
 
     const packTabs = screen.getAllByRole('tab')
-    expect(packTabs).toHaveLength(10)
+    expect(packTabs).toHaveLength(8)
 
     const paletteButtons = screen.getByRole('group', { name: 'Color palette' }).querySelectorAll('button')
     expect(paletteButtons).toHaveLength(24)

@@ -52,9 +52,6 @@ importers:
       '@lezer/highlight':
         specifier: 1.2.5
         version: 1.2.5
-      '@meowsora/bloub':
-        specifier: 1.0.0
-        version: 1.0.0(react@19.3.1)
       '@nanostores/react':
         specifier: 1.1.0
         version: 1.1.0(nanostores@1.4.2)(react@19.3.1)
@@ -898,11 +895,6 @@ packages:
 
   '@marijn/find-cluster-break@1.0.4':
     resolution: {integrity: sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==}
-
-  '@meowsora/bloub@1.0.0':
-    resolution: {integrity: sha512-SLnchQHQy+EnCW7JV7fAbT+PV2nr29LMeQPOkyi1TLvk5PftUq2m/xz8Y4sDfFvZkOWLTeH0i3DOUWHcc+gbsg==}
-    peerDependencies:
-      react: ^19.3.1
 
   '@nanostores/react@1.1.0':
     resolution: {integrity: sha512-MbH35fjhcf7LAubYX5vhOChYUfTLzNLqH/mBGLVsHkcvjy0F8crO1WQwdmQ2xKbAmtpalDa2zBt3Hlg5kqr8iw==}
@@ -4484,10 +4476,6 @@ snapshots:
       '@lezer/lr': 1.4.14
 
   '@marijn/find-cluster-break@1.0.4': {}
-
-  '@meowsora/bloub@1.0.0(react@19.3.1)':
-    dependencies:
-      react: 19.3.1
 
   '@nanostores/react@1.1.0(nanostores@1.4.2)(react@19.3.1)':
     dependencies:

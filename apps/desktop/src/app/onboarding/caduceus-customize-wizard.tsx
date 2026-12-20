@@ -473,7 +473,7 @@ export function CaduceusCustomizeWizard() {
                   </div>
 
                   <div className="caduceus-intro-section">
-                    <span className="caduceus-intro-section-label">Default Shape (Winkfold)</span>
+                    <span className="caduceus-intro-section-label">Default Shape</span>
                     <SegmentedControl
                       onChange={shape => {
                         triggerHaptic('selection')

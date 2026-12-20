@@ -5,7 +5,7 @@
 <h1 align="center">Caduceus</h1>
 
 <p align="center">
-  A fast, native, bots-first desktop frontend for <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a> — built with Tauri v2, <a href="https://github.com/AdityaKodez/winkfold">Winkfold</a>, and <a href="https://github.com/meowsora/bloub">Bloub</a> avatars.
+  A fast, native, bots-first desktop frontend for <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a> — built with Tauri v2 and <a href="https://github.com/AdityaKodez/winkfold">Winkfold</a> avatars.
 </p>
 
 <p align="center">
@@ -50,12 +50,12 @@ Caduceus is a **standalone, frontend-only** desktop interface for Hermes Agent.
 </p>
 <p align="center"><em>First-run and on-demand customization studio with live preview for themes, backgrounds, Hermes Classic Artworks, transparency, avatars, typography, and chat behavior.</em></p>
 
-### Winkfold & Bloub Bot Avatars & Translucent Artwork Stage
+### Winkfold Bot Avatars & Translucent Artwork Stage
 
 <p align="center">
-  <img src="docs/screenshots/bot-picker.png" alt="Winkfold and Bloub avatar and accent picker" width="100%" />
+  <img src="docs/screenshots/bot-picker.png" alt="Winkfold avatar and accent picker" width="100%" />
 </p>
-<p align="center"><em>Customize any bot's avatar across 163 animated Winkfold avatars (8 packs), Bloub flat morphing SVG shapes, and Plush textured characters with customizable expressions, pointer tracking, 24 curated color swatches, and a custom color wheel &amp; hex input.</em></p>
+<p align="center"><em>Customize any bot's avatar across 163 animated Winkfold SVG avatars (8 packs: Doodles, Blocks, Profiles, Bloom, Stamps, Pixels, Blots, and Bauhaus), 3 shapes (Squircle, Circle, Square), 24 curated color swatches, and a custom color wheel &amp; hex input.</em></p>
 
 <p align="center">
   <img src="docs/screenshots/new-chat-artwork.png" alt="New Chat hero over translucent Hermes artwork" width="100%" />
@@ -79,7 +79,7 @@ Caduceus is a **standalone, frontend-only** desktop interface for Hermes Agent.
 ## Key Features
 
 - **Bots-First Sidebar & Thread Trees:** Pin your primary bots to the top bar, organize the rest into collapsible folders, and navigate conversations along seamless SVG Bézier branching thread spines.
-- **163 Animated Winkfold Avatars & Bloub Styles:** 8 Winkfold artwork packs (`Doodles`, `Blocks`, `Profiles`, `Bloom`, `Stamps`, `Pixels`, `Blots`, `Bauhaus`) with `Squircle | Circle | Square` silhouettes, plus **Bloub** (`Bloub` flat morphing SVG shapes and `Plush` textured characters with customizable expressions, pointer tracking, and live activity animations), 24 curated color swatches, custom color wheel & hex input, and automatic 2×2 group room collages.
+- **163 Animated Winkfold Avatars:** 8 artwork packs (`Doodles`, `Blocks`, `Profiles`, `Bloom`, `Stamps`, `Pixels`, `Blots`, `Bauhaus`), 3 shapes (`Squircle`, `Circle`, `Square`), 24 curated color swatches, custom color wheel & hex input, live inside-shape working animations, and automatic 2×2 group room collages.
 - **Customize Caduceus Studio:** Single-screen split-view wizard on first launch (and anytime from **Settings → Appearance**) where every tweak previews live on an interactive mini workspace.
 - **Classic Hermes Artworks & Custom Wallpapers:** Choose from `Pure`, `Dot Grid`, `Bot Glow`, `Atmosphere`, all 10 bundled Hermes Classic Artworks, or upload your own wallpaper with live **Chat Window Transparency** and **Background Blur** controls.
 - **Obsidian Dark & Daylight Light:** Purpose-built dark and light themes with adjustable UI scale, chat text size, reading width, spacing density, and user bubble transparency.
@@ -196,7 +196,6 @@ GitHub automatically pre-fills `.github/PULL_REQUEST_TEMPLATE.md` when you open 
 
 - **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** by Nous Research (MIT License) — upstream desktop web frontend foundation, gateway protocol, and bundled classic artwork assets.
 - **[Winkfold](https://github.com/AdityaKodez/winkfold)** by AdityaKodez (MIT License) — animated SVG avatar packs and palettes.
-- **[Bloub](https://github.com/meowsora/bloub)** by MeowSora, adapting Bloub v0.7.0 by Jérémy Perret (MIT License) — animated flat SVG and textured plush avatar styles.
 - Portions of the bots-first UI design were inspired by **[OpenMausBot](https://github.com/milind-soni/OpenMausBot)** (visual inspiration only; no code was copied directly).
 
 Licensed under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party attribution.

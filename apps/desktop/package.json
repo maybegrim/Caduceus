@@ -33,7 +33,6 @@
     "@hermes/shared": "workspace:*",
     "@icons-pack/react-simple-icons": "13.15.1",
     "@lezer/highlight": "1.2.5",
-    "@meowsora/bloub": "1.0.0",
     "@nanostores/react": "1.1.0",
     "@novnc/novnc": "1.7.0",
     "@pierre/highlights": "0.2.0",
