@@ -905,19 +905,12 @@ pub fn gateway_owner_profile(endpoint: &GatewayEndpoint) -> String {
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&endpoint.profile_id);
-    let path = Path::new(home);
-    let parent_is_profiles = path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .map(|n| n.eq_ignore_ascii_case("profiles"))
-        .unwrap_or(false);
-    if parent_is_profiles {
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("default")
-            .to_string()
+    let segments: Vec<&str> = home
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.len() >= 2 && segments[segments.len() - 2].eq_ignore_ascii_case("profiles") {
+        segments[segments.len() - 1].to_string()
     } else {
         "default".to_string()
     }
@@ -1471,9 +1464,30 @@ mod tests {
         let controlled_ep = GatewayEndpoint {
             profile_id: r"C:\Users\Example\Hermes\profiles\scout".to_string(),
             control_home: Some(r"C:\Users\Example\Hermes".to_string()),
-            ..root_ep
+            ..root_ep.clone()
         };
         assert_eq!(gateway_owner_profile(&controlled_ep), "default");
+
+        let posix_root_ep = GatewayEndpoint {
+            profile_id: "/home/example/.hermes".to_string(),
+            control_home: None,
+            ..root_ep.clone()
+        };
+        assert_eq!(gateway_owner_profile(&posix_root_ep), "default");
+
+        let posix_secondary_ep = GatewayEndpoint {
+            profile_id: "/home/example/.hermes/profiles/scout".to_string(),
+            control_home: None,
+            ..root_ep.clone()
+        };
+        assert_eq!(gateway_owner_profile(&posix_secondary_ep), "scout");
+
+        let posix_controlled_ep = GatewayEndpoint {
+            profile_id: "/home/example/.hermes/profiles/scout".to_string(),
+            control_home: Some("/home/example/.hermes".to_string()),
+            ..root_ep
+        };
+        assert_eq!(gateway_owner_profile(&posix_controlled_ep), "default");
     }
 
     #[tokio::test]
