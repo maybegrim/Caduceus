@@ -32,15 +32,18 @@ const wrapper = ({ children }: { children: ReactNode }) => createElement(MemoryR
 
 let unmountKeybinds: (() => void) | undefined
 
-function press(digit: number) {
+function press(digit: number, options?: { altKey?: boolean }) {
+  const useAlt = Boolean(options?.altKey)
+
   window.dispatchEvent(
     new KeyboardEvent('keydown', {
+      altKey: useAlt,
       bubbles: true,
       cancelable: true,
       code: `Digit${digit}`,
-      ctrlKey: !isMacPlatform(),
+      ctrlKey: !useAlt && !isMacPlatform(),
       key: String(digit),
-      metaKey: isMacPlatform()
+      metaKey: !useAlt && isMacPlatform()
     })
   )
 }
@@ -80,8 +83,24 @@ afterEach(() => {
   $hoveredTreeGroup.set(null)
 })
 
-describe('⌘N over a tab strip is a tab switch, elsewhere a profile switch', () => {
-  it('activates the Nth tab of the hovered zone and leaves the profile alone', () => {
+describe('mod+N switches profiles while alt+N switches tabs', () => {
+  it('activates the Nth tab of the hovered zone on alt+N and leaves the profile alone', () => {
+    $layoutTree.set(
+      split('row', [
+        group(['workspace', 'a'], { active: 'workspace', id: 'left' }),
+        group(['b'], { active: 'b', id: 'right' })
+      ])
+    )
+    $activeTreeGroup.set('right')
+    $hoveredTreeGroup.set('left')
+
+    press(2, { altKey: true })
+
+    expect(activePane('left')).toBe('a')
+    expect(switchProfileToSlot).not.toHaveBeenCalled()
+  })
+
+  it('switches profiles on mod+N even when hovering a tab strip', () => {
     $layoutTree.set(
       split('row', [
         group(['workspace', 'a'], { active: 'workspace', id: 'left' }),
@@ -93,32 +112,17 @@ describe('⌘N over a tab strip is a tab switch, elsewhere a profile switch', ()
 
     press(2)
 
-    expect(activePane('left')).toBe('a')
-    expect(switchProfileToSlot).not.toHaveBeenCalled()
-  })
-
-  it('falls through to the profile switch when no zone is a tab strip', () => {
-    $layoutTree.set(
-      split('row', [
-        group(['workspace'], { active: 'workspace', id: 'left' }),
-        group(['b'], { active: 'b', id: 'right' })
-      ])
-    )
-    $activeTreeGroup.set('right')
-    $hoveredTreeGroup.set('right')
-
-    press(2)
-
+    expect(activePane('left')).toBe('workspace')
     expect(switchProfileToSlot).toHaveBeenCalledWith(2)
   })
 
-  it('falls through when the strip has no Nth tab', () => {
+  it('falls through on alt+N when the strip has no Nth tab', () => {
     $layoutTree.set(split('row', [group(['workspace', 'a'], { active: 'workspace', id: 'left' })]))
     $hoveredTreeGroup.set('left')
 
-    press(3)
+    press(3, { altKey: true })
 
     expect(activePane('left')).toBe('workspace')
-    expect(switchProfileToSlot).toHaveBeenCalledWith(3)
+    expect(switchProfileToSlot).not.toHaveBeenCalled()
   })
 })

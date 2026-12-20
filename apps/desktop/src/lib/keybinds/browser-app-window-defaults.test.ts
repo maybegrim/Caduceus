@@ -221,7 +221,7 @@ it.each(['MacIntel', 'Win32'])(
     setBinding('profile.switch.2', ['mod+shift+2'])
 
     for (let slot = 1; slot <= 9; slot += 1) {
-      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`mod+${slot}`])
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`alt+${slot}`])
       expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [`mod+${slot}`])
       expect(bindingsFor(`session.slot.${slot}`)).toEqual([`ctrl+${slot}`])
     }
@@ -238,7 +238,7 @@ it.each(['MacIntel', 'Win32'])(
     moveTo('standalone')
 
     for (let slot = 1; slot <= 9; slot += 1) {
-      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`mod+${slot}`])
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`alt+${slot}`])
       expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [`mod+${slot}`])
       expect(bindingsFor(`session.slot.${slot}`)).toEqual([`ctrl+${slot}`])
     }

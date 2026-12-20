@@ -39,7 +39,7 @@ import type { NewSessionSplitHandler } from '../new-session-drag'
 import { useAgentSections } from './agent-sections'
 import { SimplifiedBotChatRow, useBotModeLoaded } from './simplified-bot-chat-row'
 import { startSimplifiedAgentSession } from './simplified-new-session-model'
-import { requestDeleteBot, requestDeleteBotThreads } from './portal/hermesbot-delete-dialog'
+import { collectBotDeleteTargets, requestDeleteBot, requestDeleteBotThreads } from './portal/hermesbot-delete-dialog'
 import { isBotPinnedInSidebar } from './portal/hermesbot-pinned-bots'
 import {
   $hermesBotDraggingKey,
@@ -359,6 +359,7 @@ const HermesBotUnpinnedList = memo(function HermesBotUnpinnedList({
     )
     const isDefault = agent.profile === 'default' || Boolean((bot as { is_default?: boolean }).is_default)
     const isDragging = draggingKey === aKey
+    const deleteTargets = collectBotDeleteTargets(bot, sessions, agent.targetProfile || agent.profile, agent.connectionId)
 
     return (
       <div className="hb-bot-block" data-slot="agent-group" key={agentRowKey(agent)}>
@@ -451,16 +452,16 @@ const HermesBotUnpinnedList = memo(function HermesBotUnpinnedList({
             </ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem
-              disabled={sessions.length === 0}
-              onSelect={() => requestDeleteBotThreads({ agent, bot, sessions })}
+              disabled={deleteTargets.length === 0}
+              onSelect={() => requestDeleteBotThreads({ agent, bot, sessions: deleteTargets })}
             >
               <Trash2 aria-hidden className="size-3.5" />
-              {`Delete All Threads (${sessions.length})…`}
+              {`Delete All Threads (${deleteTargets.length})…`}
             </ContextMenuItem>
             <ContextMenuItem
               className="text-destructive focus:text-destructive"
               disabled={isDefault}
-              onSelect={() => requestDeleteBot({ agent, bot, sessions })}
+              onSelect={() => requestDeleteBot({ agent, bot, sessions: deleteTargets })}
             >
               <Trash2 aria-hidden className="size-3.5" />
               Delete Bot &amp; Threads…

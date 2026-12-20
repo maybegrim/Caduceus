@@ -62,11 +62,16 @@ vi.mock('@/store/session-states', async importOriginal => {
 
 import { agentKey, type SimplifiedAgent } from '@/app/chat/sidebar/use-simplified-agents'
 import type { SessionInfo } from '@/hermes'
+import { $openBotChat } from '@/plugins/hermes-bots/bot-state'
+import { botRosterKey } from '@/plugins/hermes-bots/data'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import { $sessions } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $removedSessionIds } from '@/store/session-removal'
 
 import {
+  collectBotDeleteTargets,
   deleteSingleThread,
   HermesBotDeleteDialog,
   requestDeleteBot,
@@ -117,6 +122,9 @@ beforeEach(() => {
   mocks.hasDelegate = false
   $sessions.set([...SESSIONS])
   $removedSessionIds.set(new Set())
+  $openBotChat.set(null)
+  vi.spyOn($focusedStoredSessionId, 'get').mockReturnValue(null)
+  vi.spyOn($focusedAgentOwner, 'get').mockReturnValue(null)
   window.localStorage.clear()
 })
 
@@ -144,7 +152,89 @@ describe('HermesBotDeleteDialog', () => {
     expect(mocks.closeSessionTile).toHaveBeenCalledWith('sess-1')
     expect(mocks.closeSessionTile).toHaveBeenCalledWith('sess-2')
     expect($sessions.get()).toEqual([])
+    expect(mocks.refreshFleetRoster).toHaveBeenCalledWith({ force: true })
     expect(mocks.deleteBot).not.toHaveBeenCalled()
+  })
+
+  it('deletes secondary threads and canonical main chat id and resolved_id without duplicates', async () => {
+    const botWithCanonical: RosterRow = {
+      ...ATLAS_BOT,
+      canonical_session: {
+        id: 'canon-root',
+        resolved_id: 'canon-tip',
+        title: 'Bot Chat'
+      }
+    }
+
+    const targets = collectBotDeleteTargets(
+      botWithCanonical,
+      [SESSIONS[0]!, SESSIONS[0]!, SESSIONS[1]!],
+      'atlas',
+      null
+    )
+    expect(targets.map(row => row.id)).toEqual(['sess-1', 'sess-2', 'canon-tip', 'canon-root'])
+
+    renderDialog()
+
+    act(() => {
+      requestDeleteBotThreads({ agent: ATLAS_AGENT, bot: botWithCanonical, sessions: SESSIONS })
+    })
+
+    expect(await screen.findByText('Delete all threads for Atlas')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Delete All Threads \(4\)/ }))
+
+    await waitFor(() => {
+      expect(mocks.deleteSession).toHaveBeenCalledTimes(4)
+    })
+
+    expect(mocks.deleteSession).toHaveBeenCalledWith('sess-1', 'atlas')
+    expect(mocks.deleteSession).toHaveBeenCalledWith('sess-2', 'atlas')
+    expect(mocks.deleteSession).toHaveBeenCalledWith('canon-tip', 'atlas')
+    expect(mocks.deleteSession).toHaveBeenCalledWith('canon-root', 'atlas')
+    expect(mocks.refreshFleetRoster).toHaveBeenCalledWith({ force: true })
+  })
+
+  it('deletes canonical main chat even when sessions list is empty and resets focused view', async () => {
+    const botWithCanonical: RosterRow = {
+      ...ATLAS_BOT,
+      canonical_session: {
+        id: 'canon-only',
+        title: 'Bot Chat'
+      }
+    }
+
+    $sessions.set([])
+    $openBotChat.set({
+      key: botRosterKey(botWithCanonical),
+      openedRegistryId: 'canon-only',
+      openedSessionId: 'canon-only'
+    })
+    vi.spyOn($focusedStoredSessionId, 'get').mockReturnValue('canon-only')
+    vi.spyOn($focusedAgentOwner, 'get').mockReturnValue({
+      connectionId: 'local',
+      profile: 'atlas'
+    })
+
+    renderDialog()
+
+    act(() => {
+      requestDeleteBotThreads({ agent: ATLAS_AGENT, bot: botWithCanonical, sessions: [] })
+    })
+
+    expect(await screen.findByText('Delete all threads for Atlas')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Delete All Threads \(1\)/ }))
+
+    await waitFor(() => {
+      expect(mocks.deleteSession).toHaveBeenCalledWith('canon-only', 'atlas')
+    })
+
+    expect($openBotChat.get()).toBeNull()
+    expect(mocks.refreshFleetRoster).toHaveBeenCalledWith({ force: true })
+    expect(mocks.startSimplifiedAgentSession).toHaveBeenCalledWith({
+      connectionId: null,
+      profile: 'atlas',
+      targetProfile: 'atlas'
+    })
   })
 
   it('deletes attached threads and profile in bot mode and clears pinned order', async () => {

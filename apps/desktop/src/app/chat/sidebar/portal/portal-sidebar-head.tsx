@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -15,7 +15,6 @@ import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { FolderOpen, MessageSquarePlus, Plus, Upload, Users } from '@/lib/icons'
-import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
@@ -95,11 +94,22 @@ export function PortalSidebarHead({
   const { t } = useI18n()
   const botModeLoaded = useBotModeLoaded()
   const activeTab = useStore($hermesBotSidebarTab)
-  const unreadFinishedCount = useStoreSelector($unreadFinishedSessionIds, ids => ids.length)
-  const persistedMarkerCount = useStoreSelector($unreadFinishedMarkers, markers =>
-    Object.values(markers).reduce((sum, ids) => sum + ids.length, 0)
-  )
-  const totalUnread = unreadCount ?? unreadFinishedCount + persistedMarkerCount
+  const bindings = useStore($bindings)
+  const searchShortcut = query ? undefined : bindingsFor('session.focusSearch', bindings)[0]
+  const unreadFinishedIds = useStore($unreadFinishedSessionIds)
+  const unreadMarkers = useStore($unreadFinishedMarkers)
+  const dedupedUnreadCount = useMemo(() => {
+    const uniqueIds = new Set<string>(unreadFinishedIds)
+
+    for (const ids of Object.values(unreadMarkers)) {
+      for (const id of ids) {
+        uniqueIds.add(id)
+      }
+    }
+
+    return uniqueIds.size
+  }, [unreadFinishedIds, unreadMarkers])
+  const totalUnread = unreadCount ?? dedupedUnreadCount
   const hasUnread = totalUnread > 0
 
   return (
@@ -122,8 +132,20 @@ export function PortalSidebarHead({
                 onQueryChange?.('')
               }
             }}
-            placeholder="Search"
-            trailingAction={<PortalFilterMenu />}
+            placeholder="Search bots & threads…"
+            trailingAction={
+              <>
+                {searchShortcut && (
+                  <KbdCombo
+                    aria-hidden
+                    className="portal-kbd hb-sidebar-search-kbd"
+                    combo={searchShortcut}
+                    data-slot="session-search-shortcut"
+                  />
+                )}
+                <PortalFilterMenu />
+              </>
+            }
             value={query}
           />
         </div>

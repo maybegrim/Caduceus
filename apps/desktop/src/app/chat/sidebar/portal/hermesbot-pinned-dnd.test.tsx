@@ -7,6 +7,9 @@ import { $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { $botMeta, $lastRoster, botRosterKey } from '@/plugins/hermes-bots/data'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { $profiles } from '@/store/profile'
+import { $unreadFinishedSessionIds } from '@/store/session'
+import { $unreadFinishedMarkers } from '@/store/session-unread'
+import { stubMenuDomApis } from '@/test/jsdom'
 
 import { SimplifiedBotChatRow } from '../simplified-bot-chat-row'
 import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
@@ -66,6 +69,7 @@ function makeDataTransfer(initial: Record<string, string> = {}) {
 }
 
 beforeEach(() => {
+  stubMenuDomApis()
   saveBotMetaMock.mockClear()
   $hermesBotDraggingKey.set(null)
   $hermesBotPinnedOrder.set([])
@@ -73,6 +77,8 @@ beforeEach(() => {
   $botMeta.set({})
   $lastRoster.set([])
   $profiles.set([])
+  $unreadFinishedSessionIds.set([])
+  $unreadFinishedMarkers.set({})
   globalThis.localStorage?.removeItem('caduceus.pinned-bot-order.v1')
 })
 
@@ -187,6 +193,36 @@ describe('HermesBotPinnedShelf drag-and-drop', () => {
       kSecond,
       kFirst
     ])
+  })
+
+  it('shows a deduplicated unread pill and full context menu parity including canonical delete count', () => {
+    const agent = makeAgent('atlas', 'Atlas')
+    const row = makeRosterRow('atlas', {
+      canonical_session: { id: 'canon-1', title: 'Bot Chat' }
+    })
+    const sessions = new Map<string, SessionInfo[]>([
+      [agentKey(agent), [{ id: 'sess-1', profile: 'atlas', title: 'One' } as SessionInfo]]
+    ])
+
+    $lastRoster.set([row])
+    $unreadFinishedSessionIds.set(['sess-1', 'canon-1'])
+    $unreadFinishedMarkers.set({ atlas: ['sess-1'] })
+
+    const { container } = render(<HermesBotPinnedShelf agents={[agent]} sessionsByAgent={sessions} />)
+
+    expect(container.querySelector('[data-slot="hb-pinned-bot-unread"]')?.textContent).toBe('2')
+
+    const tile = screen.getByRole('button', { name: /Atlas/ })
+    fireEvent.contextMenu(tile)
+
+    expect(screen.getByRole('menuitem', { name: 'Open Atlas' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'New Thread' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Bot Settings…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Bot Routines…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Export Bot' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Unpin Bot' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Delete All Threads (2)…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Delete Bot & Threads…' })).toBeTruthy()
   })
 })
 

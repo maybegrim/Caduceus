@@ -1,6 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { type DragEvent, memo, useMemo, useState } from 'react'
+import { type DragEvent, memo, useContext, useMemo, useState } from 'react'
 
+import { agentPageHref } from '@/app/agent-settings/landing'
+import { CRON_ROUTE } from '@/app/routes'
+import { selectRoutine } from '@/app/routines/routines-store'
+import { StableNavigateContext } from '@/app/stable-navigate'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import {
   ContextMenu,
@@ -10,7 +14,7 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import type { SessionInfo } from '@/hermes'
-import { Pin, Plus, Trash2 } from '@/lib/icons'
+import { Clock, Download, Pin, Plus, Settings, Trash2 } from '@/lib/icons'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
@@ -21,15 +25,18 @@ import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import type { BotMeta, RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
 import { notify } from '@/store/notifications'
-import { $profiles } from '@/store/profile'
+import { $profiles, normalizeProfileKey } from '@/store/profile'
+import { runExportProfileFlow } from '@/store/profile-share'
+import { $unreadFinishedSessionIds, sessionPinId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
+import { $unreadFinishedMarkers } from '@/store/session-unread'
 
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
 import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
-import { requestDeleteBot, requestDeleteBotThreads } from './hermesbot-delete-dialog'
+import { collectBotDeleteTargets, requestDeleteBot, requestDeleteBotThreads } from './hermesbot-delete-dialog'
 import {
   $hermesBotActivePinnedKey,
   $hermesBotDraggingKey,
@@ -66,6 +73,9 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
   const profiles = useStore($profiles)
   const botMetaMap = useStore($botMeta)
   const pending = useStore($pendingBotOpen)
+  const unreadFinishedIds = useStore($unreadFinishedSessionIds)
+  const unreadMarkers = useStore($unreadFinishedMarkers)
+  const navigate = useContext(StableNavigateContext)
   const botMode = useBotModeLoaded()
   const activePinnedKey = useStore($hermesBotActivePinnedKey)
   const draggingKey = useStore($hermesBotDraggingKey)
@@ -76,6 +86,7 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
   const sortedAgents = useMemo(() => sortPinnedAgents(agents, pinnedOrder), [agents, pinnedOrder])
   const sortedKeys = useMemo(() => sortedAgents.map(agent => agentKey(agent)), [sortedAgents])
   const pinnedKeySet = useMemo(() => new Set(sortedKeys), [sortedKeys])
+  const unreadFinishedSet = useMemo(() => new Set(unreadFinishedIds), [unreadFinishedIds])
 
   const selectedKey = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $openBotChat], () => {
     const focused = $focusedStoredSessionId.get()
@@ -261,9 +272,45 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
           const isSelected = aKey === activeKey
           const loading = pending?.key === bKey
           const botThreads = sessionsByAgent.get(aKey) ?? []
+          const profileKey = normalizeProfileKey(agent.targetProfile || agent.profile)
+          const deleteTargets = collectBotDeleteTargets(bot, botThreads, profileKey, agent.connectionId)
           const isDefault = agent.profile === 'default' || Boolean((bot as { is_default?: boolean }).is_default)
           const isDragging = draggingKey === aKey
           const dropSide = tileDropTarget?.key === aKey ? tileDropTarget.side : undefined
+          const profileMarkerSet = new Set(unreadMarkers[profileKey] ?? [])
+          const unreadSessionIds = new Set<string>()
+          const threadIds = new Set<string>()
+
+          for (const row of botThreads) {
+            threadIds.add(row.id)
+            const pinId = sessionPinId(row)
+            threadIds.add(pinId)
+
+            if (
+              unreadFinishedSet.has(row.id) ||
+              unreadFinishedSet.has(pinId) ||
+              profileMarkerSet.has(row.id) ||
+              profileMarkerSet.has(pinId)
+            ) {
+              unreadSessionIds.add(pinId || row.id)
+            }
+          }
+
+          const canonicalId = bot.canonical_session?.id?.trim()
+          const canonicalResolvedId = bot.canonical_session?.resolved_id?.trim()
+          const canonicalUnread =
+            (canonicalId &&
+              !threadIds.has(canonicalId) &&
+              (unreadFinishedSet.has(canonicalId) || profileMarkerSet.has(canonicalId))) ||
+            (canonicalResolvedId &&
+              !threadIds.has(canonicalResolvedId) &&
+              (unreadFinishedSet.has(canonicalResolvedId) || profileMarkerSet.has(canonicalResolvedId)))
+
+          if (canonicalUnread) {
+            unreadSessionIds.add(canonicalResolvedId || canonicalId!)
+          }
+
+          const unreadCount = unreadSessionIds.size
 
           return (
             <ContextMenu key={aKey}>
@@ -327,6 +374,15 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
                   onDrop={event => handleDropOnTile(event, aKey, index)}
                   type="button"
                 >
+                  {unreadCount > 0 && (
+                    <span
+                      aria-label={`${unreadCount} unread`}
+                      className="hb-pinned-bot-unread"
+                      data-slot="hb-pinned-bot-unread"
+                    >
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  )}
                   <AgentOrb
                     className="hb-pinned-bot-avatar"
                     connectionId={agent.connectionId}
@@ -357,6 +413,31 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
                 </ContextMenuItem>
                 <ContextMenuItem
                   onSelect={() => {
+                    navigate?.(agentPageHref({ connectionId: agent.connectionId, profile: profileKey }))
+                  }}
+                >
+                  <Settings aria-hidden className="size-3.5" />
+                  Bot Settings…
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onSelect={() => {
+                    selectRoutine(null)
+                    navigate?.(CRON_ROUTE)
+                  }}
+                >
+                  <Clock aria-hidden className="size-3.5" />
+                  Bot Routines…
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onSelect={() => {
+                    void runExportProfileFlow(agent.profile, { connectionId: agent.connectionId })
+                  }}
+                >
+                  <Download aria-hidden className="size-3.5" />
+                  Export Bot
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onSelect={() => {
                     const nextPinned = !isBotPinnedInSidebar(agent, bot, meta)
                     if (!nextPinned) {
                       removePinnedBotOrder(aKey)
@@ -371,16 +452,16 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
                 </ContextMenuItem>
                 <ContextMenuSeparator />
                 <ContextMenuItem
-                  disabled={botThreads.length === 0}
-                  onSelect={() => requestDeleteBotThreads({ agent, bot, sessions: botThreads })}
+                  disabled={deleteTargets.length === 0}
+                  onSelect={() => requestDeleteBotThreads({ agent, bot, sessions: deleteTargets })}
                 >
                   <Trash2 aria-hidden className="size-3.5" />
-                  {`Delete All Threads (${botThreads.length})…`}
+                  {`Delete All Threads (${deleteTargets.length})…`}
                 </ContextMenuItem>
                 <ContextMenuItem
                   className="text-destructive focus:text-destructive"
                   disabled={isDefault}
-                  onSelect={() => requestDeleteBot({ agent, bot, sessions: botThreads })}
+                  onSelect={() => requestDeleteBot({ agent, bot, sessions: deleteTargets })}
                 >
                   <Trash2 aria-hidden className="size-3.5" />
                   Delete Bot &amp; Threads…

@@ -11,6 +11,8 @@ vi.mock('@/store/profile-share', () => ({
   runImportProfileFlow: () => runImportProfileFlowMock()
 }))
 
+const { $unreadFinishedSessionIds } = await import('@/store/session')
+const { $unreadFinishedMarkers } = await import('@/store/session-unread')
 const { $hermesBotNewGroupOpen, $hermesBotSidebarTab } = await import('./hermesbot-sidebar-state')
 const { PortalSidebarHead, usePortalSidebarSearch } = await import('./portal-sidebar-head')
 
@@ -29,6 +31,8 @@ beforeEach(() => {
   stubMenuDomApis()
   $hermesBotNewGroupOpen.set(false)
   $hermesBotSidebarTab.set('all')
+  $unreadFinishedSessionIds.set([])
+  $unreadFinishedMarkers.set({})
   runImportProfileFlowMock.mockClear()
 })
 
@@ -36,6 +40,8 @@ afterEach(() => {
   cleanup()
   $hermesBotNewGroupOpen.set(false)
   $hermesBotSidebarTab.set('all')
+  $unreadFinishedSessionIds.set([])
+  $unreadFinishedMarkers.set({})
 })
 
 describe('PortalSidebarHead', () => {
@@ -71,5 +77,24 @@ describe('PortalSidebarHead', () => {
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Import Bot Archive…' }))
     expect(runImportProfileFlowMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('deduplicates unread tab badge across transient ids and persisted markers', () => {
+    $unreadFinishedSessionIds.set(['sess-1', 'sess-2'])
+    $unreadFinishedMarkers.set({
+      atlas: ['sess-2', 'sess-3'],
+      default: ['sess-1']
+    })
+
+    render(<Head />)
+
+    const unreadTab = screen.getByRole('tab', { name: /Unread/ })
+    expect(unreadTab.querySelector('.hb-sidebar-tab-count')?.textContent).toBe('3')
+  })
+
+  it('renders updated search placeholder', () => {
+    render(<Head />)
+
+    expect(screen.getByPlaceholderText('Search bots & threads…')).toBeTruthy()
   })
 })

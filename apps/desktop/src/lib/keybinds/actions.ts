@@ -164,7 +164,7 @@ const PROFILE_SWITCH_ACTIONS: KeybindActionMeta[] = Array.from({ length: PROFILE
 export const TAB_SLOT_COUNT = 9
 
 const TAB_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: TAB_SLOT_COUNT }, (_, i) =>
-  browserTabUnboundAction(`view.tabSlot.${i + 1}`, 'view', [comboForSlot(i + 1)], { passthrough: true })
+  browserTabUnboundAction(`view.tabSlot.${i + 1}`, 'view', [`alt+${i + 1}`], { passthrough: true })
 )
 
 // Positional jumps — ^1…^9, mirroring profiles' ⌘1…⌘9.
@@ -201,9 +201,9 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Profiles ─────────────────────────────────────────────────────────────
   // Tab-slot actions BEFORE profile switchers: they claim ⌘1…⌘9 first and
   // pass through to the profile switch when no tab strip is eligible.
-  ...TAB_SLOT_ACTIONS,
   { id: 'profile.default', category: 'profiles', defaults: ['mod+d'] },
   ...PROFILE_SWITCH_ACTIONS,
+  ...TAB_SLOT_ACTIONS,
   { id: 'profile.next', category: 'profiles', defaults: ['mod+shift+]'] },
   { id: 'profile.prev', category: 'profiles', defaults: ['mod+shift+['] },
   { id: 'profile.toggleAll', category: 'profiles', defaults: ['mod+shift+0'] },

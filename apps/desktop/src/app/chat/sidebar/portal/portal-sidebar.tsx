@@ -9,6 +9,7 @@ import {
   type SetStateAction,
   useEffect,
   useMemo,
+  useRef,
   useState
 } from 'react'
 
@@ -778,7 +779,28 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const nothingFound =
       searching &&
       settled &&
-      !filteredAgents.agents.some(agent => agent.label.toLowerCase().includes(needle)) &&
+      !filteredAgents.agents.some(agent => {
+        if (agent.label.toLowerCase().includes(needle) || agent.profile.toLowerCase().includes(needle)) {
+          return true
+        }
+
+        const bot = hydrateRosterBot(
+          {
+            name: agent.profile,
+            connectionId: agent.connectionId ?? undefined,
+            connectionKind: agent.connectionKind,
+            connectionLabel: agent.gateway,
+            targetProfile: agent.targetProfile || agent.profile,
+            sourceScoped: Boolean(agent.connectionId)
+          },
+          rosterForGroup
+        )
+        const meta = botRosterMeta(bot, botMetaMap)
+        const metaTitle = (meta?.title ?? '').toLowerCase()
+        const metaDescription = (meta?.description ?? bot.description ?? '').toLowerCase()
+
+        return metaTitle.includes(needle) || metaDescription.includes(needle)
+      }) &&
       !(groups && groups.rooms.length + groups.names.length > 0)
 
     const noGroupChats = !searching && groups && groups.rooms.length + groups.names.length === 0
@@ -1020,6 +1042,19 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       keybindActionId: 'session.new'
     })
   }
+
+  const newChatHandlerRef = useRef(handleNewChatFallback)
+  newChatHandlerRef.current = handleNewChatFallback
+
+  useEffect(() => {
+    const onNewChatEvent = () => {
+      newChatHandlerRef.current()
+    }
+
+    window.addEventListener('caduceus:new-chat', onNewChatEvent)
+
+    return () => window.removeEventListener('caduceus:new-chat', onNewChatEvent)
+  }, [])
 
   return (
     <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">

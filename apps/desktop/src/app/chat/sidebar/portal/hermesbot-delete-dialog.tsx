@@ -18,6 +18,8 @@ import {
 } from '@/components/ui/dialog'
 import type { SessionInfo } from '@/hermes'
 import { Loader2, Trash2 } from '@/lib/icons'
+import { $openBotChat } from '@/plugins/hermes-bots/bot-state'
+import { botRosterKey } from '@/plugins/hermes-bots/data'
 import { deleteBot } from '@/plugins/hermes-bots/profile-ops'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { refreshFleetRoster } from '@/store/fleet-roster'
@@ -103,6 +105,67 @@ function removeDeletedSessionsFromStore(ids: ReadonlySet<string>): void {
   }
 }
 
+export function collectBotDeleteTargets(
+  bot: RosterRow,
+  sessions: SessionInfo[],
+  profile: string,
+  connectionId?: string | null
+): SessionInfo[] {
+  const profileKey = normalizeProfileKey(profile || bot.targetProfile || bot.name)
+  const conn = connectionId?.trim() || null
+  const targets = new Map<string, SessionInfo>()
+
+  for (const row of sessions) {
+    if (row.id) {
+      targets.set(row.id, row)
+    }
+  }
+
+  const canonicalIds = new Set<string>()
+  const rawCanonicalId = bot.canonical_session?.id?.trim()
+  const rawResolvedId = bot.canonical_session?.resolved_id?.trim()
+
+  if (rawResolvedId) {
+    canonicalIds.add(rawResolvedId)
+  }
+
+  if (rawCanonicalId) {
+    canonicalIds.add(rawCanonicalId)
+  }
+
+  if (canonicalIds.size > 0) {
+    for (const row of $sessions.get()) {
+      if (!row.id || targets.has(row.id) || !canonicalIds.has(row.id)) {
+        continue
+      }
+
+      const rowProfile = normalizeProfileKey(row.profile || 'default')
+      const rowConn = (row as { connection_id?: null | string }).connection_id?.trim() || null
+      const sameProfile = rowProfile === profileKey
+      const sameConn = !conn || conn === 'local' ? !rowConn || rowConn === 'local' : rowConn === conn
+
+      if (sameProfile && sameConn) {
+        targets.set(row.id, row)
+      }
+    }
+
+    for (const id of canonicalIds) {
+      if (targets.has(id)) {
+        continue
+      }
+
+      targets.set(id, {
+        id,
+        profile: profileKey,
+        ...(conn && conn !== 'local' ? { connection_id: conn } : {}),
+        title: bot.canonical_session?.title || 'Bot Chat'
+      } as SessionInfo)
+    }
+  }
+
+  return Array.from(targets.values())
+}
+
 export function requestDeleteBot(req: Omit<HermesBotDeleteRequest, 'mode'>): void {
   if (isProtectedDefaultBot(req.agent, req.bot)) {
     notify({
@@ -113,15 +176,21 @@ export function requestDeleteBot(req: Omit<HermesBotDeleteRequest, 'mode'>): voi
     return
   }
 
-  $pendingDeleteRequest.set({ ...req, mode: 'bot' })
+  const profile = normalizeProfileKey(req.agent.targetProfile || req.agent.profile)
+  const targets = collectBotDeleteTargets(req.bot, req.sessions, profile, req.agent.connectionId)
+
+  $pendingDeleteRequest.set({ ...req, mode: 'bot', sessions: targets })
 }
 
 export function requestDeleteBotThreads(req: Omit<HermesBotDeleteRequest, 'mode'>): void {
-  if (req.sessions.length === 0) {
+  const profile = normalizeProfileKey(req.agent.targetProfile || req.agent.profile)
+  const targets = collectBotDeleteTargets(req.bot, req.sessions, profile, req.agent.connectionId)
+
+  if (targets.length === 0) {
     return
   }
 
-  $pendingDeleteRequest.set({ ...req, mode: 'threads' })
+  $pendingDeleteRequest.set({ ...req, mode: 'threads', sessions: targets })
 }
 
 export async function deleteSingleThread(
@@ -227,8 +296,9 @@ export function HermesBotDeleteDialog(): JSX.Element | null {
 
   const { agent, bot, mode, sessions } = request
   const profile = normalizeProfileKey(agent.targetProfile || agent.profile)
+  const targets = collectBotDeleteTargets(bot, sessions, profile, agent.connectionId)
   const botName = agent.label.trim() || bot.name || profile
-  const count = sessions.length
+  const count = targets.length
   const threadWord = count === 1 ? 'thread' : 'threads'
   const conversationWord = count === 1 ? 'conversation' : 'conversations'
 
@@ -254,13 +324,41 @@ export function HermesBotDeleteDialog(): JSX.Element | null {
     try {
       if (mode === 'threads') {
         const focusedId = $focusedStoredSessionId.get()
-        const focusedWasDeleted = Boolean(focusedId && sessions.some(row => sessionMatchesStoredId(row, focusedId)))
-        const { deletedIds, failed } = await deleteSessionsInBatches(sessions, {
+        const focusedOwner = $focusedAgentOwner.get()
+        const focusedProfile = normalizeProfileKey(focusedOwner?.profile)
+        const openBot = $openBotChat.get()
+        const bKey = botRosterKey(bot)
+        const canonicalIds = new Set(
+          [bot.canonical_session?.id, bot.canonical_session?.resolved_id].filter(
+            (id): id is string => Boolean(id && id.trim())
+          )
+        )
+        const focusedMatchesTarget = Boolean(focusedId && targets.some(row => sessionMatchesStoredId(row, focusedId)))
+        const focusedIsCanonical = Boolean(
+          focusedProfile === profile &&
+            (openBot?.key === bKey || (focusedId && canonicalIds.has(focusedId)))
+        )
+        const shouldResetFocus = focusedMatchesTarget || focusedIsCanonical
+
+        const { deletedIds, failed } = await deleteSessionsInBatches(targets, {
           connectionId: agent.connectionId,
           profile
         })
 
-        if (focusedWasDeleted) {
+        closeBotTiles(agent, bot, targets)
+
+        if (
+          openBot &&
+          (openBot.key === bKey ||
+            (openBot.openedSessionId && deletedIds.has(openBot.openedSessionId)) ||
+            deletedIds.has(openBot.openedRegistryId))
+        ) {
+          $openBotChat.set(null)
+        }
+
+        await refreshFleetRoster({ force: true })
+
+        if (shouldResetFocus) {
           startSimplifiedAgentSession({
             connectionId: agent.connectionId,
             profile,
@@ -294,7 +392,7 @@ export function HermesBotDeleteDialog(): JSX.Element | null {
       const focusedOwner = $focusedAgentOwner.get()
       const focusedProfile = normalizeProfileKey(focusedOwner?.profile)
 
-      closeBotTiles(agent, bot, sessions)
+      closeBotTiles(agent, bot, targets)
 
       if (focusedProfile === profile) {
         startSimplifiedAgentSession({
@@ -305,11 +403,17 @@ export function HermesBotDeleteDialog(): JSX.Element | null {
         void navigate('/', { replace: true })
       }
 
-      if (sessions.length > 0) {
-        await deleteSessionsInBatches(sessions, {
+      if (targets.length > 0) {
+        await deleteSessionsInBatches(targets, {
           connectionId: agent.connectionId,
           profile
         })
+      }
+
+      const openBot = $openBotChat.get()
+
+      if (openBot?.key === botRosterKey(bot)) {
+        $openBotChat.set(null)
       }
 
       await deleteBot(bot)
