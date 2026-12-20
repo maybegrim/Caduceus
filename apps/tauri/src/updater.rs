@@ -474,7 +474,7 @@ mod tests {
         let updater = CaduceusUpdater::new();
         let snap = updater.snapshot();
         let json = serde_json::to_value(&snap).expect("serialize update state");
-        assert_eq!(json["currentVersion"], "0.1.8");
+        assert_eq!(json["currentVersion"], "0.1.9");
         assert_eq!(json["state"], "idle");
         assert!(json["latestVersion"].is_null());
         assert!(json["notes"].is_null());
