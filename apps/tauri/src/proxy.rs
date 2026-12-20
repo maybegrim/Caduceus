@@ -1,5 +1,7 @@
 use crate::gateway::{strip_verbatim_prefix, GatewayClient};
-use crate::updater::{CaduceusUpdateState, CaduceusUpdater};
+use crate::updater::{
+    CaduceusUpdateState, CaduceusUpdater, HermesBackendUpdateState, HermesBackendUpdater,
+};
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Query, Request, State};
@@ -45,6 +47,7 @@ pub struct ProxyConfig {
     pub session_token: String,
     pub app_handle: Option<Arc<OnceLock<tauri::AppHandle>>>,
     pub updater: Option<Arc<CaduceusUpdater>>,
+    pub backend_updater: Option<Arc<HermesBackendUpdater>>,
 }
 
 #[derive(Clone)]
@@ -122,11 +125,21 @@ fn build_proxy_router(state: Arc<ProxyState>) -> Router {
         .route("/__hermesbot/window/state", get(handle_window_state))
         .route("/__hermesbot/open-external", post(handle_open_external))
         .route("/__hermesbot/reveal-logs", post(handle_reveal_logs))
+        .route("/__hermesbot/gateway/status", get(handle_gateway_status))
+        .route("/__hermesbot/gateway/ensure", post(handle_gateway_ensure))
         .route("/__hermesbot/app/update/status", get(handle_app_update_status))
         .route("/__hermesbot/app/update/check", post(handle_app_update_check))
         .route(
             "/__hermesbot/app/update/install",
             post(handle_app_update_install),
+        )
+        .route(
+            "/__hermesbot/backend/update/status",
+            get(handle_backend_update_status),
+        )
+        .route(
+            "/__hermesbot/backend/update/check",
+            post(handle_backend_update_check),
         )
         .route(
             "/api/chat/file-upload",
@@ -191,6 +204,45 @@ async fn handle_window_state(State(state): State<Arc<ProxyState>>) -> Response {
         .and_then(|win| win.is_maximized().ok())
         .unwrap_or(false);
     json_ok(serde_json::json!({ "maximized": maximized }))
+}
+
+async fn handle_gateway_status(State(state): State<Arc<ProxyState>>) -> Response {
+    let status = state.config.gateway.boot_status().await;
+    json_ok(serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+async fn handle_gateway_ensure(State(state): State<Arc<ProxyState>>) -> Response {
+    let (should_spawn, status) = state.config.gateway.begin_boot_if_needed().await;
+    if should_spawn {
+        let gateway = state.config.gateway.clone();
+        tokio::spawn(async move {
+            let _ = gateway.ensure_with_boot_retries().await;
+        });
+    }
+    json_ok(serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+async fn handle_backend_update_status(State(state): State<Arc<ProxyState>>) -> Response {
+    let snap = state
+        .config
+        .backend_updater
+        .as_ref()
+        .map(|u| u.snapshot())
+        .unwrap_or_else(HermesBackendUpdateState::initial);
+    json_ok(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+async fn handle_backend_update_check(State(state): State<Arc<ProxyState>>) -> Response {
+    let Some(updater) = state.config.backend_updater.as_ref() else {
+        return json_ok(
+            serde_json::to_value(HermesBackendUpdateState::initial())
+                .unwrap_or_else(|_| serde_json::json!({})),
+        );
+    };
+    let snap = updater
+        .check(&state.config.gateway, &state.http_client)
+        .await;
+    json_ok(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({})))
 }
 
 async fn handle_app_update_status(State(state): State<Arc<ProxyState>>) -> Response {
@@ -2323,6 +2375,7 @@ mod tests {
                 session_token: "sess-token-xyz".to_string(),
                 app_handle: None,
                 updater: None,
+                backend_updater: None,
             },
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
@@ -2447,5 +2500,79 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&temp_home);
+    }
+
+    #[tokio::test]
+    async fn test_boot_and_backend_update_routes() {
+        let ep = crate::gateway::GatewayEndpoint {
+            api_origin: "http://127.0.0.1:64692".to_string(),
+            instance_id: "inst-route-test".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+        };
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: Arc::new(GatewayClient::with_endpoint(ep)),
+                dev_url: None,
+                static_dir: None,
+                session_token: "sess-token-boot".to_string(),
+                app_handle: None,
+                updater: None,
+                backend_updater: Some(Arc::new(HermesBackendUpdater::new())),
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            hermes_home_override: None,
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{}", port);
+
+        let gw_status_resp = client
+            .get(format!("{}/__hermesbot/gateway/status", base))
+            .send()
+            .await
+            .expect("gateway status");
+        assert_eq!(gw_status_resp.status(), reqwest::StatusCode::OK);
+        let gw_status: serde_json::Value =
+            serde_json::from_str(&gw_status_resp.text().await.unwrap()).unwrap();
+        assert_eq!(gw_status["state"], "ready");
+        assert_eq!(gw_status["attempt"], 1);
+
+        let gw_ensure_resp = client
+            .post(format!("{}/__hermesbot/gateway/ensure", base))
+            .send()
+            .await
+            .expect("gateway ensure");
+        assert_eq!(gw_ensure_resp.status(), reqwest::StatusCode::OK);
+        let gw_ensure: serde_json::Value =
+            serde_json::from_str(&gw_ensure_resp.text().await.unwrap()).unwrap();
+        assert_eq!(gw_ensure["state"], "ready");
+
+        let backend_status_resp = client
+            .get(format!("{}/__hermesbot/backend/update/status", base))
+            .send()
+            .await
+            .expect("backend update status");
+        assert_eq!(backend_status_resp.status(), reqwest::StatusCode::OK);
+        let backend_status: serde_json::Value =
+            serde_json::from_str(&backend_status_resp.text().await.unwrap()).unwrap();
+        assert_eq!(backend_status["state"], "idle");
+        assert_eq!(
+            backend_status["releaseUrl"],
+            "https://github.com/NousResearch/hermes-agent/releases"
+        );
+
+        server.abort();
     }
 }

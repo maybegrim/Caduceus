@@ -90,10 +90,38 @@ type DiscoverHook = Arc<
         + Sync,
 >;
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayBootStatus {
+    pub state: String,
+    pub attempt: u32,
+    pub detail: Option<String>,
+}
+
+impl GatewayBootStatus {
+    fn idle() -> Self {
+        Self {
+            state: "idle".to_string(),
+            attempt: 0,
+            detail: None,
+        }
+    }
+
+    fn ready(attempt: u32) -> Self {
+        Self {
+            state: "ready".to_string(),
+            attempt,
+            detail: None,
+        }
+    }
+}
+
 pub struct GatewayClient {
     cached: Arc<RwLock<Option<CachedGateway>>>,
+    boot_status: Arc<RwLock<GatewayBootStatus>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     hermes_bin: Option<String>,
+    retry_delays: [Duration; 2],
     #[cfg(test)]
     discover_hook: Option<DiscoverHook>,
 }
@@ -102,8 +130,10 @@ impl GatewayClient {
     pub fn new() -> Self {
         Self {
             cached: Arc::new(RwLock::new(None)),
+            boot_status: Arc::new(RwLock::new(GatewayBootStatus::idle())),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             hermes_bin: std::env::var("HERMES_BIN").ok().filter(|s| !s.trim().is_empty()),
+            retry_delays: [Duration::from_secs(2), Duration::from_secs(4)],
             #[cfg(test)]
             discover_hook: None,
         }
@@ -112,8 +142,10 @@ impl GatewayClient {
     pub fn with_endpoint(endpoint: GatewayEndpoint) -> Self {
         Self {
             cached: Arc::new(RwLock::new(Some(build_cached_gateway(endpoint)))),
+            boot_status: Arc::new(RwLock::new(GatewayBootStatus::ready(1))),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             hermes_bin: None,
+            retry_delays: [Duration::from_secs(2), Duration::from_secs(4)],
             #[cfg(test)]
             discover_hook: None,
         }
@@ -123,10 +155,93 @@ impl GatewayClient {
     fn with_discover_hook(hook: DiscoverHook) -> Self {
         Self {
             cached: Arc::new(RwLock::new(None)),
+            boot_status: Arc::new(RwLock::new(GatewayBootStatus::idle())),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             hermes_bin: None,
+            retry_delays: [Duration::from_millis(5), Duration::from_millis(10)],
             discover_hook: Some(hook),
         }
+    }
+
+    pub async fn boot_status(&self) -> GatewayBootStatus {
+        self.boot_status.read().await.clone()
+    }
+
+    pub async fn begin_boot_if_needed(&self) -> (bool, GatewayBootStatus) {
+        if self.cached.read().await.is_some() {
+            let status = GatewayBootStatus::ready(1);
+            *self.boot_status.write().await = status.clone();
+            return (false, status);
+        }
+        let mut status = self.boot_status.write().await;
+        if status.state == "idle" || status.state == "error" {
+            let starting = GatewayBootStatus {
+                state: "starting".to_string(),
+                attempt: 1,
+                detail: None,
+            };
+            *status = starting.clone();
+            (true, starting)
+        } else {
+            (false, status.clone())
+        }
+    }
+
+    pub async fn ensure_with_boot_retries(&self) -> Result<GatewayEndpoint, String> {
+        {
+            let guard = self.cached.read().await;
+            if let Some(cached) = guard.as_ref() {
+                *self.boot_status.write().await = GatewayBootStatus::ready(1);
+                return Ok(cached.endpoint.clone());
+            }
+        }
+        let _refresh_guard = self.refresh_lock.lock().await;
+        {
+            let guard = self.cached.read().await;
+            if let Some(cached) = guard.as_ref() {
+                *self.boot_status.write().await = GatewayBootStatus::ready(1);
+                return Ok(cached.endpoint.clone());
+            }
+        }
+
+        let max_attempts = 3u32;
+        let mut last_err = String::new();
+        for attempt in 1..=max_attempts {
+            *self.boot_status.write().await = GatewayBootStatus {
+                state: "starting".to_string(),
+                attempt,
+                detail: None,
+            };
+            match self.discover_gateway().await {
+                Ok(ep) => {
+                    let cached = build_cached_gateway(ep.clone());
+                    *self.cached.write().await = Some(cached);
+                    *self.boot_status.write().await = GatewayBootStatus::ready(attempt);
+                    return Ok(ep);
+                }
+                Err(err) => {
+                    last_err = err;
+                    if attempt < max_attempts && is_retryable_boot_error(&last_err) {
+                        let delay = self.retry_delays[(attempt - 1) as usize];
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    *self.boot_status.write().await = GatewayBootStatus {
+                        state: "error".to_string(),
+                        attempt,
+                        detail: Some(last_err.clone()),
+                    };
+                    return Err(last_err);
+                }
+            }
+        }
+
+        *self.boot_status.write().await = GatewayBootStatus {
+            state: "error".to_string(),
+            attempt: max_attempts,
+            detail: Some(last_err.clone()),
+        };
+        Err(last_err)
     }
 
     pub async fn ensure_cached(&self) -> Result<CachedGateway, String> {
@@ -147,6 +262,8 @@ impl GatewayClient {
         let cached = build_cached_gateway(ep);
         let mut guard = self.cached.write().await;
         *guard = Some(cached.clone());
+        drop(guard);
+        *self.boot_status.write().await = GatewayBootStatus::ready(1);
         Ok(cached)
     }
 
@@ -160,6 +277,8 @@ impl GatewayClient {
         let cached = build_cached_gateway(ep);
         let mut guard = self.cached.write().await;
         *guard = Some(cached.clone());
+        drop(guard);
+        *self.boot_status.write().await = GatewayBootStatus::ready(1);
         Ok(cached)
     }
 
@@ -179,7 +298,7 @@ impl GatewayClient {
         }
         let bin = self.resolve_hermes_binary();
         let mut cmd = Command::new(&bin);
-        cmd.args(["gateway", "ensure", "--json"]);
+        cmd.args(["gateway", "ensure", "--json", "--timeout", "90"]);
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -193,7 +312,7 @@ impl GatewayClient {
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        let output = tokio::time::timeout(Duration::from_secs(75), cmd.output())
+        let output = tokio::time::timeout(Duration::from_secs(105), cmd.output())
             .await
             .map_err(|_| "hermes gateway ensure timed out".to_string())?
             .map_err(|e| format!("failed to run {}: {}", bin, e))?;
@@ -217,7 +336,7 @@ impl GatewayClient {
             userprofile_env.as_deref(),
             localappdata_env.as_deref(),
         ) {
-            if candidate.is_file() {
+            if is_hermes_binary_candidate(&candidate) {
                 return candidate.to_string_lossy().into_owned();
             }
         }
@@ -246,6 +365,37 @@ impl Default for GatewayClient {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub fn is_hermes_binary_candidate(path: &Path) -> bool {
+    if path.is_file() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        return std::fs::symlink_metadata(path)
+            .map(|m| !m.is_dir())
+            .unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn is_retryable_boot_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("starting")
+        || lower.contains("deadline")
+        || lower.contains("draining")
+        || lower.contains("inaccessible")
+        || lower.contains("runtime_start_failed")
+        || lower.contains("timed out")
+        || lower.contains("failed to run")
+        || lower.contains("produced no result")
+        || lower.contains("pipe")
+        || lower.contains("socket")
+        || lower.contains("connection")
 }
 
 pub fn hermes_binary_candidates(
@@ -751,5 +901,91 @@ mod tests {
             assert_eq!(cached.gw_host, "127.0.0.1:64692");
             assert_eq!(cached.endpoint.instance_id, "inst-1");
         }
+    }
+
+    #[test]
+    fn test_is_retryable_boot_error() {
+        assert!(is_retryable_boot_error("gateway starting (deadline)"));
+        assert!(is_retryable_boot_error("gateway draining (restart_wait)"));
+        assert!(is_retryable_boot_error("gateway inaccessible (runtime_start_failed)"));
+        assert!(is_retryable_boot_error("hermes gateway ensure timed out"));
+        assert!(is_retryable_boot_error("failed to run hermes: not found"));
+        assert!(is_retryable_boot_error("hermes gateway ensure produced no result (exit 1)"));
+        assert!(is_retryable_boot_error("control pipe closed"));
+        assert!(is_retryable_boot_error("socket refused"));
+        assert!(is_retryable_boot_error("connection reset"));
+        assert!(!is_retryable_boot_error("invalid local gateway endpoint"));
+    }
+
+    #[tokio::test]
+    async fn test_ensure_with_boot_retries_recovers_and_exhausts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = attempts.clone();
+        let recovering = GatewayClient::with_discover_hook(Arc::new(move || {
+            let counter = attempts_ref.clone();
+            Box::pin(async move {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if n < 2 {
+                    return Err("gateway starting (deadline)".to_string());
+                }
+                Ok(GatewayEndpoint {
+                    api_origin: "http://127.0.0.1:64692".to_string(),
+                    instance_id: "inst-boot".to_string(),
+                    profile_id: r"C:\Users\Example\Hermes".to_string(),
+                    control_home: None,
+                    runtime_protocol: 1,
+                    capabilities: vec!["session-authority-v1".to_string()],
+                })
+            })
+        }));
+
+        let ep = recovering
+            .ensure_with_boot_retries()
+            .await
+            .expect("should recover on attempt 2");
+        assert_eq!(ep.instance_id, "inst-boot");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let status = recovering.boot_status().await;
+        assert_eq!(status.state, "ready");
+        assert_eq!(status.attempt, 2);
+        assert!(status.detail.is_none());
+
+        let fail_attempts = Arc::new(AtomicUsize::new(0));
+        let fail_ref = fail_attempts.clone();
+        let failing = GatewayClient::with_discover_hook(Arc::new(move || {
+            let counter = fail_ref.clone();
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Err("gateway inaccessible (runtime_start_failed)".to_string())
+            })
+        }));
+
+        let err = failing
+            .ensure_with_boot_retries()
+            .await
+            .expect_err("should exhaust retries");
+        assert!(err.contains("runtime_start_failed"));
+        assert_eq!(fail_attempts.load(Ordering::SeqCst), 3);
+        let fail_status = failing.boot_status().await;
+        assert_eq!(fail_status.state, "error");
+        assert_eq!(fail_status.attempt, 3);
+        assert_eq!(fail_status.detail.as_deref(), Some(err.as_str()));
+    }
+
+    #[test]
+    fn test_is_hermes_binary_candidate() {
+        let dir = std::env::temp_dir().join(format!(
+            "caduceus-bin-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let file = dir.join("hermes");
+        std::fs::write(&file, b"ok").expect("write file");
+        assert!(is_hermes_binary_candidate(&file));
+        assert!(!is_hermes_binary_candidate(&dir));
+        assert!(!is_hermes_binary_candidate(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

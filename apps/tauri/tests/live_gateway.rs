@@ -30,6 +30,7 @@ async fn live_gateway_ticket_http_and_ws_proxy() {
         session_token: "live-test-token".to_string(),
         app_handle: None,
         updater: None,
+        backend_updater: None,
     })
     .await
     .expect("start_proxy failed");

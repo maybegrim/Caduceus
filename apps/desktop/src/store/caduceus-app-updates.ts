@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import type { DesktopUpdateStatus } from '@/global'
+
 export type CaduceusAppUpdatePhase =
   | 'idle'
   | 'checking'
@@ -8,6 +10,8 @@ export type CaduceusAppUpdatePhase =
   | 'installing'
   | 'up-to-date'
   | 'error'
+
+export type CaduceusBackendUpdatePhase = 'idle' | 'checking' | 'available' | 'up-to-date' | 'error'
 
 export interface CaduceusAppUpdateStatus {
   currentVersion: string
@@ -21,13 +25,35 @@ export interface CaduceusAppUpdateStatus {
   releaseUrl: string
 }
 
+export interface CaduceusBackendUpdateStatus {
+  currentVersion: string | null
+  latestVersion: string | null
+  state: CaduceusBackendUpdatePhase
+  notes: string | null
+  pubDate: string | null
+  releaseUrl: string
+  error: string | null
+}
+
+export interface ResolvedBackendPopupUpdate {
+  key: string
+  currentVersion: string | null
+  latestVersion: string | null
+  behind: number | null
+  canApply: boolean
+  releaseUrl: string
+  notes: string | null
+}
+
 const DEFAULT_RELEASE_URL = 'https://github.com/maybegrim/Caduceus/releases'
+const DEFAULT_BACKEND_RELEASE_URL = 'https://github.com/NousResearch/hermes-agent/releases'
 export const CADUCEUS_UPDATE_DISMISSED_KEY = 'caduceus.dismissed-update-version.v1'
-const BOOT_POLL_DELAYS_MS = [2500, 7000, 14000] as const
+export const CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY = 'caduceus.dismissed-backend-update.v1'
+const BOOT_POLL_DELAYS_MS = [1500, 5000, 12000, 25000, 45000] as const
 const PERIODIC_CHECK_INTERVAL_MS = 30 * 60 * 1000
 
 export const DEFAULT_CADUCEUS_APP_UPDATE: CaduceusAppUpdateStatus = {
-  currentVersion: '0.1.1',
+  currentVersion: '',
   state: 'idle',
   latestVersion: null,
   notes: null,
@@ -38,13 +64,23 @@ export const DEFAULT_CADUCEUS_APP_UPDATE: CaduceusAppUpdateStatus = {
   releaseUrl: DEFAULT_RELEASE_URL
 }
 
-function readDismissedVersion(): string | null {
+export const DEFAULT_CADUCEUS_BACKEND_UPDATE: CaduceusBackendUpdateStatus = {
+  currentVersion: null,
+  latestVersion: null,
+  state: 'idle',
+  notes: null,
+  pubDate: null,
+  releaseUrl: DEFAULT_BACKEND_RELEASE_URL,
+  error: null
+}
+
+function readStoredString(key: string): string | null {
   if (typeof window === 'undefined') {
     return null
   }
 
   try {
-    const raw = window.localStorage.getItem(CADUCEUS_UPDATE_DISMISSED_KEY)
+    const raw = window.localStorage.getItem(key)
 
     return raw && raw.trim() ? raw.trim() : null
   } catch {
@@ -53,8 +89,12 @@ function readDismissedVersion(): string | null {
 }
 
 export const $caduceusAppUpdate = atom<CaduceusAppUpdateStatus>(DEFAULT_CADUCEUS_APP_UPDATE)
-export const $caduceusUpdateDismissedVersion = atom<string | null>(readDismissedVersion())
+export const $caduceusUpdateDismissedVersion = atom<string | null>(readStoredString(CADUCEUS_UPDATE_DISMISSED_KEY))
 export const $caduceusUpdateInstallAttempted = atom<boolean>(false)
+export const $caduceusBackendUpdate = atom<CaduceusBackendUpdateStatus>(DEFAULT_CADUCEUS_BACKEND_UPDATE)
+export const $caduceusBackendUpdateDismissedKey = atom<string | null>(
+  readStoredString(CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY)
+)
 
 export function dismissCaduceusUpdatePopup(version: string): void {
   const trimmed = version.trim()
@@ -78,6 +118,78 @@ export function resetDismissedCaduceusUpdatePopup(): void {
   }
 
   $caduceusUpdateDismissedVersion.set(null)
+}
+
+export function dismissCaduceusBackendUpdatePopup(key: string): void {
+  const trimmed = key.trim()
+
+  if (!trimmed) {
+    return
+  }
+
+  try {
+    window.localStorage.setItem(CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY, trimmed)
+  } catch {
+  }
+
+  $caduceusBackendUpdateDismissedKey.set(trimmed)
+}
+
+export function resetDismissedCaduceusBackendUpdatePopup(): void {
+  try {
+    window.localStorage.removeItem(CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY)
+  } catch {
+  }
+
+  $caduceusBackendUpdateDismissedKey.set(null)
+}
+
+function stripLeadingV(raw: string | null | undefined): string {
+  if (!raw) {
+    return ''
+  }
+
+  return raw.trim().replace(/^[vV]/, '')
+}
+
+export function resolveBackendPopupUpdate(
+  nativeStatus: DesktopUpdateStatus | null,
+  releaseStatus: CaduceusBackendUpdateStatus
+): ResolvedBackendPopupUpdate | null {
+  const nativeAvailable = Boolean(
+    nativeStatus &&
+      nativeStatus.supported !== false &&
+      !nativeStatus.error &&
+      (Boolean(nativeStatus.updateAvailable) || (nativeStatus.behind ?? 0) > 0)
+  )
+
+  if (nativeAvailable && nativeStatus) {
+    const nativeLatestVersion = stripLeadingV(nativeStatus.latestTag || nativeStatus.sourceVersion)
+
+    return {
+      behind: nativeStatus.behind ?? null,
+      canApply: true,
+      currentVersion: nativeStatus.currentVersion ?? releaseStatus.currentVersion,
+      key: `native:${nativeLatestVersion || nativeStatus.targetSha || String(nativeStatus.behind ?? 'update')}`,
+      latestVersion: nativeLatestVersion || releaseStatus.latestVersion,
+      notes: releaseStatus.notes,
+      releaseUrl: releaseStatus.releaseUrl
+    }
+  }
+
+  if (releaseStatus.state === 'available' && releaseStatus.latestVersion) {
+    return {
+      behind: null,
+      canApply: false,
+      currentVersion: releaseStatus.currentVersion,
+      key: `release:${releaseStatus.latestVersion}`,
+      latestVersion: releaseStatus.latestVersion,
+      notes: releaseStatus.notes,
+      releaseUrl: releaseStatus.releaseUrl
+    }
+  }
+
+  return null
 }
 
 export function isCaduceusDesktopHost(): boolean {
@@ -242,22 +354,116 @@ export async function installCaduceusAppUpdate(): Promise<CaduceusAppUpdateStatu
   }
 }
 
+function normalizeBackendStatus(
+  raw: Partial<CaduceusBackendUpdateStatus> | null | undefined
+): CaduceusBackendUpdateStatus {
+  const prev = $caduceusBackendUpdate.get()
+
+  return {
+    currentVersion: raw?.currentVersion ?? prev.currentVersion ?? null,
+    error: raw?.error ?? null,
+    latestVersion: raw?.latestVersion ?? null,
+    notes: raw?.notes ?? null,
+    pubDate: raw?.pubDate ?? null,
+    releaseUrl: raw?.releaseUrl || prev.releaseUrl || DEFAULT_BACKEND_RELEASE_URL,
+    state: raw?.state || prev.state
+  }
+}
+
+export async function refreshCaduceusBackendUpdateStatus(): Promise<CaduceusBackendUpdateStatus | null> {
+  if (!isCaduceusDesktopHost()) {
+    return null
+  }
+
+  try {
+    const response = await fetch('/__hermesbot/backend/update/status', {
+      cache: 'no-store',
+      method: 'GET'
+    })
+
+    if (!response.ok) {
+      return null
+    }
+
+    const data = (await response.json()) as Partial<CaduceusBackendUpdateStatus>
+    const next = normalizeBackendStatus(data)
+    $caduceusBackendUpdate.set(next)
+
+    return next
+  } catch {
+    return null
+  }
+}
+
+export async function checkCaduceusBackendUpdate(): Promise<CaduceusBackendUpdateStatus | null> {
+  if (!isCaduceusDesktopHost()) {
+    return null
+  }
+
+  $caduceusBackendUpdate.set({
+    ...$caduceusBackendUpdate.get(),
+    error: null,
+    state: 'checking'
+  })
+
+  try {
+    const response = await fetch('/__hermesbot/backend/update/check', {
+      cache: 'no-store',
+      method: 'POST'
+    })
+
+    if (!response.ok) {
+      const next: CaduceusBackendUpdateStatus = {
+        ...$caduceusBackendUpdate.get(),
+        error: `Backend update check failed (${response.status})`,
+        state: 'error'
+      }
+      $caduceusBackendUpdate.set(next)
+
+      return next
+    }
+
+    const data = (await response.json()) as Partial<CaduceusBackendUpdateStatus>
+    const next = normalizeBackendStatus(data)
+    $caduceusBackendUpdate.set(next)
+
+    return next
+  } catch (error) {
+    const next: CaduceusBackendUpdateStatus = {
+      ...$caduceusBackendUpdate.get(),
+      error: error instanceof Error ? error.message : 'Unable to check for backend updates.',
+      state: 'error'
+    }
+    $caduceusBackendUpdate.set(next)
+
+    return next
+  }
+}
+
 if (typeof window !== 'undefined' && isCaduceusDesktopHost()) {
   for (const delay of BOOT_POLL_DELAYS_MS) {
     window.setTimeout(() => {
-      const current = $caduceusAppUpdate.get().state
+      const appState = $caduceusAppUpdate.get().state
 
-      if (current === 'idle' || current === 'checking') {
+      if (appState === 'idle' || appState === 'checking' || (appState === 'error' && !$caduceusUpdateInstallAttempted.get())) {
         void refreshCaduceusAppUpdateStatus()
+      }
+
+      const backendState = $caduceusBackendUpdate.get().state
+
+      if (backendState === 'idle' || backendState === 'checking' || backendState === 'error') {
+        void refreshCaduceusBackendUpdateStatus()
       }
     }, delay)
   }
 
   window.setInterval(() => {
-    const current = $caduceusAppUpdate.get().state
+    const appState = $caduceusAppUpdate.get().state
 
-    if (current !== 'downloading' && current !== 'installing') {
+    if (appState !== 'downloading' && appState !== 'installing') {
       void checkCaduceusAppUpdate()
     }
+
+    void checkCaduceusBackendUpdate()
   }, PERIODIC_CHECK_INTERVAL_MS)
 }

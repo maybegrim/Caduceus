@@ -1523,11 +1523,15 @@ function ingestProgress(payload: DesktopUpdateProgress): void {
 
 let pollerStarted = false
 let backgroundTimer: ReturnType<typeof setInterval> | null = null
+let bootBackendRetryTimer: ReturnType<typeof setTimeout> | null = null
+let bootBackendCheckDone = false
 let statusPatchUnsub: (() => void) | null = null
 let connectionUnsub: (() => void) | null = null
 let lastConnectionKey: string | undefined
 let versionScopeUnsub: (() => void) | null = null
 let lastVersionScopeKey: string | undefined
+
+const BOOT_BACKEND_RETRY_DELAY_MS = 8_000
 
 // mode alone can't tell two remote backends apart — switching directly from
 // remote profile A to remote profile B leaves mode === 'remote' both times.
@@ -1579,7 +1583,24 @@ export function startUpdatePoller(): void {
     lastConnectionKey = key
 
     if (!cloudOwnsUpdates('backend', conn)) {
-      void checkBackendUpdates()
+      if (conn && !bootBackendCheckDone) {
+        bootBackendCheckDone = true
+        void checkBackendUpdates({ force: true }).then(status => {
+          if (status?.error && pollerStarted && bootBackendRetryTimer === null) {
+            bootBackendRetryTimer = setTimeout(() => {
+              bootBackendRetryTimer = null
+              const currentConn = $connection.get()
+
+              if (pollerStarted && currentConn && !cloudOwnsUpdates('backend', currentConn)) {
+                void checkBackendUpdates({ force: true })
+              }
+            }, BOOT_BACKEND_RETRY_DELAY_MS)
+          }
+        })
+      } else {
+        void checkBackendUpdates()
+      }
+
       void reattachRunningBackendUpdate()
     }
   })
@@ -1615,6 +1636,12 @@ export function stopUpdatePoller(): void {
     backgroundTimer = null
   }
 
+  if (bootBackendRetryTimer !== null) {
+    clearTimeout(bootBackendRetryTimer)
+    bootBackendRetryTimer = null
+  }
+
+  bootBackendCheckDone = false
   statusPatchUnsub?.()
   statusPatchUnsub = null
   connectionUnsub?.()

@@ -11,9 +11,12 @@ import { AlertTriangle, CheckCircle2, Download, ExternalLink, Loader2, RefreshCw
 import { cn } from '@/lib/utils'
 import {
   $caduceusAppUpdate,
+  $caduceusBackendUpdate,
   checkCaduceusAppUpdate,
+  checkCaduceusBackendUpdate,
   installCaduceusAppUpdate,
-  refreshCaduceusAppUpdateStatus
+  refreshCaduceusAppUpdateStatus,
+  refreshCaduceusBackendUpdateStatus
 } from '@/store/caduceus-app-updates'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { $connection } from '@/store/session'
@@ -41,6 +44,60 @@ import { useSettingDeepLink } from './use-setting-deep-link'
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function openExternalUrl(url: string): void {
+  if (window.hermesDesktop?.openExternal) {
+    void window.hermesDesktop.openExternal(url)
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }
+}
+
+function HermesBackendReleaseNotice(): ReactElement | null {
+  const backendStatus = useStore($backendUpdateStatus)
+  const backendRelease = useStore($caduceusBackendUpdate)
+
+  if (
+    backendRelease.state !== 'available' ||
+    !backendRelease.latestVersion ||
+    (backendStatus?.supported && !backendStatus.error)
+  ) {
+    return null
+  }
+
+  return (
+    <div
+      className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-foreground"
+      data-testid="caduceus-backend-release-card"
+    >
+      <div className="space-y-1.5">
+        <p className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+          <Download className="size-3.5 shrink-0 text-primary" />
+          Hermes Agent v{backendRelease.latestVersion} is available
+        </p>
+        {backendRelease.currentVersion && (
+          <p className="font-mono text-[11px] text-muted-foreground">
+            v{backendRelease.currentVersion} → v{backendRelease.latestVersion}
+          </p>
+        )}
+        {backendRelease.notes && (
+          <p className="line-clamp-3 whitespace-pre-line text-xs text-muted-foreground">{backendRelease.notes}</p>
+        )}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button onClick={() => openExternalUrl(backendRelease.releaseUrl)} size="sm">
+          <ExternalLink className="size-3" />
+          Download Release
+        </Button>
+        <Button onClick={() => void checkCaduceusBackendUpdate()} size="sm" variant="textStrong">
+          <RefreshCw className="size-3" />
+          Check again
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 function CaduceusFrontendCard(): ReactElement {
@@ -71,7 +128,9 @@ function CaduceusFrontendCard(): ReactElement {
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="font-medium text-foreground">Caduceus v{appUpdate.currentVersion}</p>
+            <p className="font-medium text-foreground">
+              {appUpdate.currentVersion ? `Caduceus v${appUpdate.currentVersion}` : 'Caduceus'}
+            </p>
             <span className="text-xs text-muted-foreground">maybegrim/Caduceus</span>
           </div>
 
@@ -195,6 +254,7 @@ function BackendUpdatesSettings(): ReactElement {
 
     if (showBackend) {
       void checkBackendUpdates()
+      void refreshCaduceusBackendUpdateStatus()
     }
   }, [connection, showBackend])
 
@@ -216,6 +276,7 @@ function BackendUpdatesSettings(): ReactElement {
               <SectionHeading icon={RefreshCw} title="Hermes Backend" />
               <div className="grid gap-3" id={settingElementId(SETTING_IDS.about.updates)}>
                 <UpdateStatusCard target="backend" version={version} />
+                <HermesBackendReleaseNotice />
                 <UpdateChannelRow target="backend" />
               </div>
             </>
@@ -255,6 +316,7 @@ function RedesignAbout({ showBackend, version }: RedesignAboutProps): ReactEleme
           <SettingsGroup id={settingElementId(SETTING_IDS.about.updates)} title="Hermes Backend">
             <div className="grid gap-3">
               <UpdateStatusCard target="backend" version={version} />
+              <HermesBackendReleaseNotice />
               {hasBackendChannel && (
                 <SettingsCard>
                   <UpdateChannelRow target="backend" />

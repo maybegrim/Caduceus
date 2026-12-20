@@ -6,10 +6,14 @@ import type { DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '
 import { en } from '@/i18n/en'
 import {
   $caduceusAppUpdate,
+  $caduceusBackendUpdate,
   checkCaduceusAppUpdate,
+  checkCaduceusBackendUpdate,
   DEFAULT_CADUCEUS_APP_UPDATE,
+  DEFAULT_CADUCEUS_BACKEND_UPDATE,
   installCaduceusAppUpdate,
-  refreshCaduceusAppUpdateStatus
+  refreshCaduceusAppUpdateStatus,
+  refreshCaduceusBackendUpdateStatus
 } from '@/store/caduceus-app-updates'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import type * as SessionStore from '@/store/session'
@@ -40,13 +44,26 @@ vi.mock('@/store/caduceus-app-updates', async () => {
     error: null,
     releaseUrl: 'https://github.com/maybegrim/Caduceus/releases'
   }
+  const backendDefaults = {
+    currentVersion: null,
+    latestVersion: null,
+    state: 'idle' as const,
+    notes: null,
+    pubDate: null,
+    releaseUrl: 'https://github.com/NousResearch/hermes-agent/releases',
+    error: null
+  }
 
   return {
     DEFAULT_CADUCEUS_APP_UPDATE: defaults,
+    DEFAULT_CADUCEUS_BACKEND_UPDATE: backendDefaults,
     $caduceusAppUpdate: atom(defaults),
+    $caduceusBackendUpdate: atom(backendDefaults),
     checkCaduceusAppUpdate: vi.fn().mockResolvedValue(null),
+    checkCaduceusBackendUpdate: vi.fn().mockResolvedValue(null),
     installCaduceusAppUpdate: vi.fn().mockResolvedValue(null),
-    refreshCaduceusAppUpdateStatus: vi.fn().mockResolvedValue(null)
+    refreshCaduceusAppUpdateStatus: vi.fn().mockResolvedValue(null),
+    refreshCaduceusBackendUpdateStatus: vi.fn().mockResolvedValue(null)
   }
 })
 
@@ -116,6 +133,7 @@ describe('AboutSettings (Caduceus Frontend + Hermes Backend updates)', (): void 
     $shellChoice.set(true)
     vi.clearAllMocks()
     $caduceusAppUpdate.set({ ...DEFAULT_CADUCEUS_APP_UPDATE })
+    $caduceusBackendUpdate.set({ ...DEFAULT_CADUCEUS_BACKEND_UPDATE })
     $connection.set(connection('local'))
     $desktopVersion.set({
       appVersion: '1.2.3',
@@ -149,7 +167,39 @@ describe('AboutSettings (Caduceus Frontend + Hermes Backend updates)', (): void 
     expect(screen.getByText(en.updates.latestBodyBackend)).toBeTruthy()
     expect(refreshDesktopVersion).toHaveBeenCalledTimes(1)
     expect(refreshCaduceusAppUpdateStatus).toHaveBeenCalledTimes(1)
+    expect(refreshCaduceusBackendUpdateStatus).toHaveBeenCalledTimes(1)
     expect(checkBackendUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows Caduceus without dangling v when currentVersion is empty', (): void => {
+    $caduceusAppUpdate.set({
+      ...DEFAULT_CADUCEUS_APP_UPDATE,
+      currentVersion: '',
+      state: 'idle'
+    })
+    render(<AboutSettings />)
+
+    expect(screen.getByText('Caduceus')).toBeTruthy()
+  })
+
+  it('shows HermesBackendReleaseNotice when native backend updates are unsupported and a release is available', (): void => {
+    $backendUpdateStatus.set({ supported: false })
+    $caduceusBackendUpdate.set({
+      ...DEFAULT_CADUCEUS_BACKEND_UPDATE,
+      currentVersion: '1.0.7',
+      latestVersion: '1.0.8',
+      notes: 'Reliability fixes.',
+      state: 'available'
+    })
+    render(<AboutSettings />)
+
+    expect(screen.getByTestId('caduceus-backend-release-card')).toBeTruthy()
+    expect(screen.getByText('Hermes Agent v1.0.8 is available')).toBeTruthy()
+    expect(screen.getByText('v1.0.7 → v1.0.8')).toBeTruthy()
+    expect(screen.getByText('Reliability fixes.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Check again/i }))
+    expect(checkCaduceusBackendUpdate).toHaveBeenCalledTimes(1)
   })
 
   it('shows Update & Restart for an available Caduceus release and triggers install', (): void => {

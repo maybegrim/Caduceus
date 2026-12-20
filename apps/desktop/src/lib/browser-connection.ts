@@ -24,9 +24,11 @@ import {
   navigateToBrowserLogin,
   ticketedWebsocketUrl
 } from '@/lib/browser-transport'
+import { waitForCaduceusGatewayReady } from '@/lib/caduceus-gateway-boot'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
 import { shellCopy } from '@/lib/shell-copy'
 import { withTimeout } from '@/lib/with-timeout'
+import { isCaduceusDesktopHost } from '@/store/caduceus-app-updates'
 
 /** The serving origin is the only connection a browser-hosted Desktop has. */
 export function requireBrowserConnection(connectionId?: null | string): void {
@@ -355,10 +357,16 @@ export function createBrowserConnectionBridge({
     // profile the tab is on. A named profile the gateway serves, other than its own, is a view of
     // that same socket (sharedPrimary), so its requests carry `profile`. Routing reads the cached
     // served set and never fetches it.
-    getConnection: async (profile?: null | string) => ({
-      ...connectionFor(bootstrap, profile, served.serves(profile)),
-      connectionId: LOCAL_CONNECTION_ID
-    }),
+    getConnection: async (profile?: null | string) => {
+      if (isCaduceusDesktopHost()) {
+        await waitForCaduceusGatewayReady()
+      }
+
+      return {
+        ...connectionFor(bootstrap, profile, served.serves(profile)),
+        connectionId: LOCAL_CONNECTION_ID
+      }
+    },
     getConnectionConfig: async (profile?: null | string) => browserConnectionConfig(bootstrap, profile),
     getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string; wake?: boolean }) => {
       if (relayed(relays, payload.connectionId)) {
@@ -505,6 +513,10 @@ export function createBrowserConnectionBridge({
     },
     // Runs before every redial of the tab's socket: a gateway that restarted may serve another set.
     revalidateConnection: async () => {
+      if (isCaduceusDesktopHost()) {
+        await waitForCaduceusGatewayReady()
+      }
+
       served.invalidate()
 
       return { ok: true, rebuilt: false }

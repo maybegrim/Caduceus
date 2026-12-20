@@ -4,7 +4,7 @@ pub mod updater;
 
 use crate::gateway::GatewayClient;
 use crate::proxy::{start_proxy_stable, ProxyConfig};
-use crate::updater::CaduceusUpdater;
+use crate::updater::{CaduceusUpdater, HermesBackendUpdater};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -89,6 +89,7 @@ pub fn run() {
     let session_token = uuid::Uuid::new_v4().to_string();
     let app_slot: Arc<OnceLock<tauri::AppHandle>> = Arc::new(OnceLock::new());
     let updater = Arc::new(CaduceusUpdater::new());
+    let backend_updater = Arc::new(HermesBackendUpdater::new());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -104,6 +105,7 @@ pub fn run() {
                     session_token,
                     app_handle: Some(app_slot.clone()),
                     updater: Some(updater.clone()),
+                    backend_updater: Some(backend_updater.clone()),
                 };
                 let (port, _handle) = start_proxy_stable(config)
                     .await
@@ -112,8 +114,24 @@ pub fn run() {
             });
 
             let bg_gateway = gateway.clone();
+            let bg_backend_updater = backend_updater.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = bg_gateway.ensure().await;
+                if bg_gateway.ensure_with_boot_retries().await.is_ok() {
+                    if let Ok(client) = reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()
+                    {
+                        for delay in [0u64, 10, 25] {
+                            if delay > 0 {
+                                tokio::time::sleep(Duration::from_secs(delay)).await;
+                            }
+                            let snap = bg_backend_updater.check(&bg_gateway, &client).await;
+                            if snap.state != "error" {
+                                break;
+                            }
+                        }
+                    }
+                }
             });
 
             let app_origin = format!("http://127.0.0.1:{}", proxy_port);
@@ -124,8 +142,13 @@ pub fn run() {
             let bg_app = app.handle().clone();
             let bg_updater = updater.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                let _ = bg_updater.check(&bg_app).await;
+                for delay in [3u64, 10, 25] {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    let snap = bg_updater.check(&bg_app).await;
+                    if snap.state != "error" {
+                        break;
+                    }
+                }
             });
 
             let allowed_origin = app_origin.clone();
