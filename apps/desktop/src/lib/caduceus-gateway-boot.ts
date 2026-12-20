@@ -1,3 +1,4 @@
+import { caduceusHostFetch } from '@/lib/caduceus-host-fetch'
 import { setDesktopBootStep } from '@/store/boot'
 import { isCaduceusDesktopHost } from '@/store/caduceus-app-updates'
 
@@ -41,7 +42,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function fetchGatewayStatus(signal?: AbortSignal): Promise<CaduceusGatewayBootStatus | 'not-found'> {
-  const response = await fetch(STATUS_URL, {
+  const response = await caduceusHostFetch(STATUS_URL, {
     cache: 'no-store',
     method: 'GET',
     signal
@@ -69,7 +70,7 @@ async function fetchGatewayStatus(signal?: AbortSignal): Promise<CaduceusGateway
 }
 
 async function triggerGatewayEnsure(signal?: AbortSignal): Promise<CaduceusGatewayBootStatus | 'not-found'> {
-  const response = await fetch(ENSURE_URL, {
+  const response = await caduceusHostFetch(ENSURE_URL, {
     cache: 'no-store',
     method: 'POST',
     signal

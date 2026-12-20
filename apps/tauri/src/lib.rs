@@ -1,13 +1,14 @@
 pub mod gateway;
 pub mod proxy;
 pub mod updater;
+pub mod window_state;
 
 use crate::gateway::GatewayClient;
 use crate::proxy::{start_proxy_stable, ProxyConfig};
 use crate::updater::{CaduceusUpdater, HermesBackendUpdater};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
@@ -92,6 +93,14 @@ pub fn run() {
     let backend_updater = Arc::new(HermesBackendUpdater::new());
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
@@ -153,10 +162,15 @@ pub fn run() {
 
             let allowed_origin = app_origin.clone();
             let app_handle_nav = app.handle().clone();
+            let saved_state = window_state::load_window_state();
+            let (init_width, init_height) = saved_state
+                .as_ref()
+                .and_then(window_state::validate_window_dimensions)
+                .unwrap_or((1360.0, 860.0));
 
-            let _window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(app_url.clone()))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(app_url.clone()))
                 .title("Caduceus")
-                .inner_size(1360.0, 860.0)
+                .inner_size(init_width, init_height)
                 .min_inner_size(900.0, 620.0)
                 .decorations(false)
                 .shadow(true)
@@ -175,8 +189,122 @@ pub fn run() {
                 })
                 .build()?;
 
+            let monitors: Vec<(i32, i32, u32, u32)> = window
+                .available_monitors()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| {
+                    let pos = m.position();
+                    let size = m.size();
+                    (pos.x, pos.y, size.width, size.height)
+                })
+                .collect();
+
+            if let Some(validated) = saved_state
+                .as_ref()
+                .and_then(|s| window_state::validate_window_bounds(s, &monitors))
+            {
+                if let Some((x, y)) = validated.position {
+                    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+                } else {
+                    let _ = window.center();
+                }
+                if validated.maximized {
+                    let _ = window.maximize();
+                }
+            } else {
+                let _ = window.center();
+            }
+
             #[cfg(windows)]
-            apply_rounded_corners(&_window);
+            apply_rounded_corners(&window);
+
+            let tracked_state = Arc::new(Mutex::new((saved_state, Instant::now())));
+            let win_for_events = window.clone();
+            window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                    if win_for_events.is_minimized().unwrap_or(false) {
+                        return;
+                    }
+                    let is_maximized = win_for_events.is_maximized().unwrap_or(false);
+                    let mut guard = match tracked_state.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    let updated = if is_maximized {
+                        let mut prev = guard.0.clone().unwrap_or(window_state::SavedWindowState {
+                            width: init_width,
+                            height: init_height,
+                            x: 0,
+                            y: 0,
+                            maximized: true,
+                        });
+                        prev.maximized = true;
+                        prev
+                    } else {
+                        let scale = win_for_events.scale_factor().unwrap_or(1.0);
+                        let Ok(size) = win_for_events.inner_size() else {
+                            return;
+                        };
+                        let Ok(pos) = win_for_events.outer_position() else {
+                            return;
+                        };
+                        let logical = size.to_logical::<f64>(scale);
+                        window_state::SavedWindowState {
+                            width: logical.width,
+                            height: logical.height,
+                            x: pos.x,
+                            y: pos.y,
+                            maximized: false,
+                        }
+                    };
+                    let valid = window_state::validate_window_dimensions(&updated).is_some();
+                    if valid {
+                        guard.0 = Some(updated.clone());
+                        if guard.1.elapsed() >= Duration::from_secs(1) {
+                            let _ = window_state::save_window_state(&updated);
+                            guard.1 = Instant::now();
+                        }
+                    }
+                }
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    let mut guard = match tracked_state.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    if !win_for_events.is_minimized().unwrap_or(false) {
+                        let is_maximized = win_for_events.is_maximized().unwrap_or(false);
+                        if is_maximized {
+                            if let Some(ref mut prev) = guard.0 {
+                                prev.maximized = true;
+                            }
+                        } else if let (Ok(size), Ok(pos)) = (
+                            win_for_events.inner_size(),
+                            win_for_events.outer_position(),
+                        ) {
+                            let scale = win_for_events.scale_factor().unwrap_or(1.0);
+                            let logical = size.to_logical::<f64>(scale);
+                            let candidate = window_state::SavedWindowState {
+                                width: logical.width,
+                                height: logical.height,
+                                x: pos.x,
+                                y: pos.y,
+                                maximized: false,
+                            };
+                            if window_state::validate_window_dimensions(&candidate).is_some() {
+                                guard.0 = Some(candidate);
+                            }
+                        }
+                    }
+                    if let Some(snapshot) = guard.0.clone() {
+                        if window_state::validate_window_dimensions(&snapshot).is_some() {
+                            let _ = window_state::save_window_state(&snapshot);
+                            guard.1 = Instant::now();
+                        }
+                    }
+                }
+                _ => {}
+            });
 
             let show_item = MenuItem::with_id(app, "show", "Show Caduceus", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Caduceus", true, None::<&str>)?;

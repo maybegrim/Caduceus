@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopUpdateStatus } from '@/global'
 
+import { reconnectGateway } from '@/store/gateway-reconnect'
+
 import {
   $caduceusBackendUpdate,
   $caduceusBackendUpdateDismissedKey,
@@ -15,6 +17,7 @@ import {
   DEFAULT_CADUCEUS_GATEWAY_RESTART,
   dismissCaduceusBackendUpdatePopup,
   dismissCaduceusStaleRestartPopup,
+  recheckCaduceusGatewayAfterWake,
   refreshCaduceusBackendUpdateStatus,
   refreshCaduceusGatewayRestartStatus,
   resetDismissedCaduceusBackendUpdatePopup,
@@ -22,7 +25,14 @@ import {
   restartCaduceusGateway
 } from './caduceus-app-updates'
 
-const hostWindow = window as unknown as { __HERMESBOT_FRAMELESS__?: boolean }
+vi.mock('@/store/gateway-reconnect', () => ({
+  reconnectGateway: vi.fn().mockResolvedValue(undefined)
+}))
+
+const hostWindow = window as unknown as {
+  __HERMESBOT_FRAMELESS__?: boolean
+  __HERMESBOT_SESSION_TOKEN__?: string
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -33,6 +43,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   hostWindow.__HERMESBOT_FRAMELESS__ = true
+  hostWindow.__HERMESBOT_SESSION_TOKEN__ = 'app-tok'
+  vi.mocked(reconnectGateway).mockClear()
   window.localStorage.clear()
   $caduceusBackendUpdate.set(DEFAULT_CADUCEUS_BACKEND_UPDATE)
   $caduceusBackendUpdateDismissedKey.set(null)
@@ -42,6 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete hostWindow.__HERMESBOT_FRAMELESS__
+  delete hostWindow.__HERMESBOT_SESSION_TOKEN__
   vi.restoreAllMocks()
 })
 
@@ -89,12 +102,20 @@ describe('caduceus-app-updates backend state', () => {
     const refreshed = await refreshCaduceusBackendUpdateStatus()
     expect(refreshed?.state).toBe('available')
     expect($caduceusBackendUpdate.get().latestVersion).toBe('1.0.8')
-    expect(fetchSpy).toHaveBeenNthCalledWith(1, '/__hermesbot/backend/update/status', { cache: 'no-store', method: 'GET' })
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, '/__hermesbot/backend/update/status', {
+      cache: 'no-store',
+      headers: { 'X-Hermes-Session-Token': 'app-tok' },
+      method: 'GET'
+    })
 
     const checked = await checkCaduceusBackendUpdate()
     expect(checked?.state).toBe('up-to-date')
     expect($caduceusBackendUpdate.get().currentVersion).toBe('1.0.8')
-    expect(fetchSpy).toHaveBeenNthCalledWith(2, '/__hermesbot/backend/update/check', { cache: 'no-store', method: 'POST' })
+    expect(fetchSpy).toHaveBeenNthCalledWith(2, '/__hermesbot/backend/update/check', {
+      cache: 'no-store',
+      headers: { 'X-Hermes-Session-Token': 'app-tok' },
+      method: 'POST'
+    })
   })
 })
 
@@ -241,7 +262,52 @@ describe('caduceus stale gateway restart', () => {
     expect(fetchSpy).toHaveBeenNthCalledWith(
       2,
       '/__hermesbot/gateway/restart',
-      expect.objectContaining({ body: JSON.stringify({ force: true }), method: 'POST' })
+      expect.objectContaining({
+        body: JSON.stringify({ force: true }),
+        headers: { 'content-type': 'application/json', 'X-Hermes-Session-Token': 'app-tok' },
+        method: 'POST'
+      })
+    )
+  })
+
+  it('rechecks gateway after wake and triggers reconnect when reconnected', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          attempt: 1,
+          detail: null,
+          reconnected: true,
+          staleRestartDetail: null,
+          staleRestartRequired: false,
+          state: 'ready'
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentVersion: '1.0.8',
+          error: null,
+          latestVersion: '1.0.8',
+          notes: null,
+          pubDate: null,
+          releaseUrl: 'https://github.com/NousResearch/hermes-agent/releases',
+          state: 'up-to-date'
+        })
+      )
+
+    const reconnected = await recheckCaduceusGatewayAfterWake(true)
+
+    expect(reconnected).toBe(true)
+    expect($caduceusGatewayRestart.get().state).toBe('ready')
+    expect(reconnectGateway).toHaveBeenCalledWith({ source: 'restart-followthrough' })
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      '/__hermesbot/gateway/recheck',
+      expect.objectContaining({
+        body: JSON.stringify({ force: true }),
+        headers: { 'Content-Type': 'application/json', 'X-Hermes-Session-Token': 'app-tok' },
+        method: 'POST'
+      })
     )
   })
 })

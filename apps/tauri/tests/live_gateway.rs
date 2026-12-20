@@ -111,6 +111,7 @@ async fn live_gateway_ticket_http_and_ws_proxy() {
             "http://127.0.0.1:{}/api/webapp/socket-ticket?socket=gateway",
             port
         ))
+        .header("X-Hermes-Session-Token", "live-test-token")
         .send()
         .await
         .expect("POST /api/webapp/socket-ticket failed");

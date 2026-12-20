@@ -1,6 +1,8 @@
 import { atom } from 'nanostores'
 
 import type { DesktopUpdateStatus } from '@/global'
+import { caduceusHostFetch } from '@/lib/caduceus-host-fetch'
+import { reconnectGateway } from '@/store/gateway-reconnect'
 
 export type CaduceusAppUpdatePhase =
   | 'idle'
@@ -61,6 +63,9 @@ export const CADUCEUS_UPDATE_DISMISSED_KEY = 'caduceus.dismissed-update-version.
 export const CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY = 'caduceus.dismissed-backend-update.v1'
 const BOOT_POLL_DELAYS_MS = [1500, 5000, 12000, 25000, 45000] as const
 const PERIODIC_CHECK_INTERVAL_MS = 30 * 60 * 1000
+const HEARTBEAT_INTERVAL_MS = 15_000
+const SLEEP_JUMP_THRESHOLD_MS = 90_000
+const FOCUS_RECHECK_COOLDOWN_MS = 60_000
 
 export const DEFAULT_CADUCEUS_APP_UPDATE: CaduceusAppUpdateStatus = {
   currentVersion: '',
@@ -248,7 +253,7 @@ export async function refreshCaduceusAppUpdateStatus(): Promise<CaduceusAppUpdat
   }
 
   try {
-    const response = await fetch('/__hermesbot/app/update/status', {
+    const response = await caduceusHostFetch('/__hermesbot/app/update/status', {
       cache: 'no-store',
       method: 'GET'
     })
@@ -279,7 +284,7 @@ export async function checkCaduceusAppUpdate(): Promise<CaduceusAppUpdateStatus 
   })
 
   try {
-    const response = await fetch('/__hermesbot/app/update/check', {
+    const response = await caduceusHostFetch('/__hermesbot/app/update/check', {
       cache: 'no-store',
       method: 'POST'
     })
@@ -337,7 +342,7 @@ export async function installCaduceusAppUpdate(): Promise<CaduceusAppUpdateStatu
   })
 
   try {
-    const response = await fetch('/__hermesbot/app/update/install', {
+    const response = await caduceusHostFetch('/__hermesbot/app/update/install', {
       cache: 'no-store',
       method: 'POST'
     })
@@ -402,7 +407,7 @@ export async function refreshCaduceusBackendUpdateStatus(): Promise<CaduceusBack
   }
 
   try {
-    const response = await fetch('/__hermesbot/backend/update/status', {
+    const response = await caduceusHostFetch('/__hermesbot/backend/update/status', {
       cache: 'no-store',
       method: 'GET'
     })
@@ -433,7 +438,7 @@ export async function checkCaduceusBackendUpdate(): Promise<CaduceusBackendUpdat
   })
 
   try {
-    const response = await fetch('/__hermesbot/backend/update/check', {
+    const response = await caduceusHostFetch('/__hermesbot/backend/update/check', {
       cache: 'no-store',
       method: 'POST'
     })
@@ -494,7 +499,7 @@ export async function refreshCaduceusGatewayRestartStatus(): Promise<CaduceusGat
   }
 
   try {
-    const response = await fetch('/__hermesbot/gateway/status', {
+    const response = await caduceusHostFetch('/__hermesbot/gateway/status', {
       cache: 'no-store',
       method: 'GET'
     })
@@ -529,7 +534,7 @@ export async function restartCaduceusGateway(force = false): Promise<CaduceusGat
   })
 
   try {
-    const response = await fetch('/__hermesbot/gateway/restart', {
+    const response = await caduceusHostFetch('/__hermesbot/gateway/restart', {
       body: JSON.stringify({ force }),
       cache: 'no-store',
       headers: { 'content-type': 'application/json' },
@@ -578,7 +583,45 @@ export async function restartCaduceusGateway(force = false): Promise<CaduceusGat
   }
 }
 
+export async function recheckCaduceusGatewayAfterWake(force = false): Promise<boolean> {
+  if (!isCaduceusDesktopHost()) {
+    return false
+  }
+
+  try {
+    const response = await caduceusHostFetch('/__hermesbot/gateway/recheck', {
+      body: JSON.stringify({ force }),
+      headers: { 'Content-Type': 'application/json' },
+      method: 'POST'
+    })
+
+    if (!response.ok) {
+      return false
+    }
+
+    const data = (await response.json()) as Partial<CaduceusGatewayRestartState> & { reconnected?: boolean }
+    const prev = $caduceusGatewayRestart.get()
+    const next = normalizeGatewayRestartState(data, {
+      forceSuggested: prev.forceSuggested,
+      restarting: false
+    })
+    $caduceusGatewayRestart.set(next)
+
+    if (data.reconnected === true) {
+      void reconnectGateway({ source: 'restart-followthrough' })
+      void refreshCaduceusBackendUpdateStatus()
+    }
+
+    return Boolean(data.reconnected)
+  } catch {
+    return false
+  }
+}
+
 if (typeof window !== 'undefined' && isCaduceusDesktopHost()) {
+  let lastFocusRecheckAt = Date.now()
+  let lastHeartbeatAt = Date.now()
+
   for (const delay of BOOT_POLL_DELAYS_MS) {
     window.setTimeout(() => {
       const appState = $caduceusAppUpdate.get().state
@@ -606,4 +649,47 @@ if (typeof window !== 'undefined' && isCaduceusDesktopHost()) {
 
     void checkCaduceusBackendUpdate()
   }, PERIODIC_CHECK_INTERVAL_MS)
+
+  window.setInterval(() => {
+    const now = Date.now()
+    const jumped = now - lastHeartbeatAt > SLEEP_JUMP_THRESHOLD_MS
+    lastHeartbeatAt = now
+
+    if (jumped) {
+      lastFocusRecheckAt = now
+      void recheckCaduceusGatewayAfterWake(true)
+
+      const appState = $caduceusAppUpdate.get().state
+
+      if (appState !== 'downloading' && appState !== 'installing') {
+        void checkCaduceusAppUpdate()
+      }
+
+      void checkCaduceusBackendUpdate()
+    }
+  }, HEARTBEAT_INTERVAL_MS)
+
+  window.addEventListener('focus', () => {
+    const now = Date.now()
+
+    if (now - lastFocusRecheckAt >= FOCUS_RECHECK_COOLDOWN_MS) {
+      lastFocusRecheckAt = now
+      void recheckCaduceusGatewayAfterWake(false)
+    }
+  })
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') {
+        return
+      }
+
+      const now = Date.now()
+
+      if (now - lastFocusRecheckAt >= FOCUS_RECHECK_COOLDOWN_MS) {
+        lastFocusRecheckAt = now
+        void recheckCaduceusGatewayAfterWake(false)
+      }
+    })
+  }
 }

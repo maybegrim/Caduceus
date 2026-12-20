@@ -2,7 +2,9 @@ import type { HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
 import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { browserApi, type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
+import { caduceusHostFetch } from '@/lib/caduceus-host-fetch'
 import { bufferedClip, droppedMediaKind } from '@/lib/media-attachments'
+import { isCaduceusDesktopHost } from '@/store/caduceus-app-updates'
 import { notify, readableError } from '@/store/notifications'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
@@ -380,7 +382,35 @@ export function createBrowserUploadsBridge({
     saveImageBuffer: saveBuffer,
     savePastedText: (text: string) => stageFileForAttach(new File([text], 'pasted.txt', { type: 'text/plain' })),
     selectPaths: async options => {
-      if (options?.directories) {return []}
+      if (options?.directories) {
+        if (!isCaduceusDesktopHost()) {
+          return []
+        }
+
+        try {
+          const response = await caduceusHostFetch('/__hermesbot/dialog/pick-folder', {
+            body: JSON.stringify({
+              defaultPath: options.defaultPath,
+              multiple: options.multiple !== false,
+              title: options.title
+            }),
+            headers: { 'Content-Type': 'application/json' },
+            method: 'POST'
+          })
+
+          if (!response.ok) {
+            return []
+          }
+
+          const data = (await response.json()) as { paths?: unknown }
+
+          return Array.isArray(data.paths)
+            ? data.paths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+            : []
+        } catch {
+          return []
+        }
+      }
 
       const { bootstrap, profile } = currentTarget()
 

@@ -5,7 +5,10 @@ import { $desktopBoot } from '@/store/boot'
 
 import { waitForCaduceusGatewayReady } from './caduceus-gateway-boot'
 
-const hostWindow = window as unknown as { __HERMESBOT_FRAMELESS__?: boolean }
+const hostWindow = window as unknown as {
+  __HERMESBOT_FRAMELESS__?: boolean
+  __HERMESBOT_SESSION_TOKEN__?: string
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -16,6 +19,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   hostWindow.__HERMESBOT_FRAMELESS__ = true
+  hostWindow.__HERMESBOT_SESSION_TOKEN__ = 'boot-tok'
   $desktopBoot.set({
     error: null,
     errorKind: null,
@@ -32,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete hostWindow.__HERMESBOT_FRAMELESS__
+  delete hostWindow.__HERMESBOT_SESSION_TOKEN__
   vi.restoreAllMocks()
 })
 
@@ -53,7 +58,14 @@ describe('waitForCaduceusGatewayReady', () => {
     await waitForCaduceusGatewayReady({ pollIntervalMs: 5 })
 
     expect(fetchSpy).toHaveBeenCalledTimes(1)
-    expect(fetchSpy).toHaveBeenCalledWith('/__hermesbot/gateway/status', expect.objectContaining({ cache: 'no-store', method: 'GET' }))
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/__hermesbot/gateway/status',
+      expect.objectContaining({
+        cache: 'no-store',
+        headers: { 'X-Hermes-Session-Token': 'boot-tok' },
+        method: 'GET'
+      })
+    )
   })
 
   it('polls starting status until ready and updates boot progress', async () => {
@@ -79,9 +91,25 @@ describe('waitForCaduceusGatewayReady', () => {
 
     await waitForCaduceusGatewayReady({ pollIntervalMs: 1, timeoutMs: 2000 })
 
-    expect(fetchSpy).toHaveBeenNthCalledWith(1, '/__hermesbot/gateway/status', expect.objectContaining({ method: 'GET' }))
-    expect(fetchSpy).toHaveBeenNthCalledWith(2, '/__hermesbot/gateway/ensure', expect.objectContaining({ cache: 'no-store', method: 'POST' }))
-    expect(fetchSpy).toHaveBeenNthCalledWith(3, '/__hermesbot/gateway/status', expect.objectContaining({ method: 'GET' }))
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      '/__hermesbot/gateway/status',
+      expect.objectContaining({ headers: { 'X-Hermes-Session-Token': 'boot-tok' }, method: 'GET' })
+    )
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      '/__hermesbot/gateway/ensure',
+      expect.objectContaining({
+        cache: 'no-store',
+        headers: { 'X-Hermes-Session-Token': 'boot-tok' },
+        method: 'POST'
+      })
+    )
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      3,
+      '/__hermesbot/gateway/status',
+      expect.objectContaining({ headers: { 'X-Hermes-Session-Token': 'boot-tok' }, method: 'GET' })
+    )
   })
 
   it('throws the backend detail when status becomes error after ensuring', async () => {

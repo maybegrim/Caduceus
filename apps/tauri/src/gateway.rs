@@ -10,6 +10,8 @@ use url::Url;
 
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const PIPE_TIMEOUT_SECS: u64 = 5;
+const CODE_RECHECK_INTERVAL: Duration = Duration::from_secs(300);
+const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -110,6 +112,17 @@ pub(crate) type RestartHook = Arc<
 >;
 
 #[cfg(test)]
+pub(crate) type TicketHook = Arc<
+    dyn Fn(
+            String,
+            Option<String>,
+            Option<String>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[cfg(test)]
 type DiscoverHook = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<GatewayEndpoint, String>> + Send>>
         + Send
@@ -153,12 +166,16 @@ pub struct GatewayClient {
     boot_status: Arc<RwLock<GatewayBootStatus>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     restarted_stale_instances: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
+    last_code_check: Arc<RwLock<Option<std::time::Instant>>>,
+    code_check_interval: Duration,
     hermes_bin: Option<String>,
     retry_delays: [Duration; 2],
     #[cfg(test)]
     verdict_hook: Option<VerdictHook>,
     #[cfg(test)]
     restart_hook: Option<RestartHook>,
+    #[cfg(test)]
+    ticket_hook: Option<TicketHook>,
 }
 
 impl GatewayClient {
@@ -170,12 +187,16 @@ impl GatewayClient {
             restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
+            last_code_check: Arc::new(RwLock::new(None)),
+            code_check_interval: CODE_RECHECK_INTERVAL,
             hermes_bin: std::env::var("HERMES_BIN").ok().filter(|s| !s.trim().is_empty()),
             retry_delays: [Duration::from_secs(2), Duration::from_secs(4)],
             #[cfg(test)]
             verdict_hook: None,
             #[cfg(test)]
             restart_hook: None,
+            #[cfg(test)]
+            ticket_hook: None,
         }
     }
 
@@ -187,12 +208,16 @@ impl GatewayClient {
             restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
+            last_code_check: Arc::new(RwLock::new(Some(std::time::Instant::now()))),
+            code_check_interval: CODE_RECHECK_INTERVAL,
             hermes_bin: None,
             retry_delays: [Duration::from_secs(2), Duration::from_secs(4)],
             #[cfg(test)]
             verdict_hook: None,
             #[cfg(test)]
             restart_hook: None,
+            #[cfg(test)]
+            ticket_hook: None,
         }
     }
 
@@ -214,10 +239,13 @@ impl GatewayClient {
             restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
+            last_code_check: Arc::new(RwLock::new(None)),
+            code_check_interval: CODE_RECHECK_INTERVAL,
             hermes_bin: None,
             retry_delays: [Duration::from_millis(5), Duration::from_millis(10)],
             verdict_hook: None,
             restart_hook: Some(restart_hook),
+            ticket_hook: None,
         }
     }
 
@@ -230,11 +258,53 @@ impl GatewayClient {
             restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
+            last_code_check: Arc::new(RwLock::new(None)),
+            code_check_interval: CODE_RECHECK_INTERVAL,
             hermes_bin: None,
             retry_delays: [Duration::from_millis(5), Duration::from_millis(10)],
             verdict_hook: Some(verdict_hook),
             restart_hook,
+            ticket_hook: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_endpoint_and_discover_hook(
+        endpoint: GatewayEndpoint,
+        hook: DiscoverHook,
+    ) -> Self {
+        Self::with_recovery_hooks_for_test(endpoint, hook, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_recovery_hooks_for_test(
+        endpoint: GatewayEndpoint,
+        hook: DiscoverHook,
+        ticket_hook: Option<TicketHook>,
+    ) -> Self {
+        let wrapped: VerdictHook = Arc::new(move || {
+            let fut = (hook)();
+            Box::pin(async move { fut.await.map(|ep| (ep, None, false)) })
+        });
+        Self {
+            cached: Arc::new(RwLock::new(Some(build_cached_gateway(endpoint)))),
+            boot_status: Arc::new(RwLock::new(GatewayBootStatus::ready(1))),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
+            last_code_check: Arc::new(RwLock::new(Some(std::time::Instant::now()))),
+            code_check_interval: CODE_RECHECK_INTERVAL,
+            hermes_bin: None,
+            retry_delays: [Duration::from_millis(5), Duration::from_millis(10)],
+            verdict_hook: Some(wrapped),
+            restart_hook: None,
+            ticket_hook,
+        }
+    }
+
+    pub async fn has_cached(&self) -> bool {
+        self.cached.read().await.is_some()
     }
 
     pub async fn boot_status(&self) -> GatewayBootStatus {
@@ -409,6 +479,74 @@ impl GatewayClient {
         *guard = None;
     }
 
+    async fn record_code_check(&self) {
+        *self.last_code_check.write().await = Some(std::time::Instant::now());
+    }
+
+    async fn probe_gateway_health(
+        &self,
+        http_client: &reqwest::Client,
+        api_origin: &str,
+        gw_host: &str,
+    ) -> bool {
+        let url = format!("{}/api/health", api_origin.trim_end_matches('/'));
+        match http_client
+            .get(&url)
+            .header("host", gw_host)
+            .timeout(HEALTH_PROBE_TIMEOUT)
+            .send()
+            .await
+        {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
+    }
+
+    pub async fn recheck_health(
+        &self,
+        http_client: &reqwest::Client,
+        force_code_check: bool,
+    ) -> (GatewayBootStatus, bool) {
+        let cached = self.cached.read().await.clone();
+        let Some(cached) = cached else {
+            let _ = self.ensure_with_boot_retries().await;
+            let reconnected = self.cached.read().await.is_some();
+            return (self.boot_status().await, reconnected);
+        };
+
+        let healthy = self
+            .probe_gateway_health(http_client, &cached.endpoint.api_origin, &cached.gw_host)
+            .await;
+        if !healthy {
+            self.invalidate().await;
+            let _ = self.ensure_with_boot_retries().await;
+            return (self.boot_status().await, true);
+        }
+
+        let code_check_due = force_code_check
+            || self
+                .last_code_check
+                .read()
+                .await
+                .map(|t| t.elapsed() >= self.code_check_interval)
+                .unwrap_or(true);
+        if !code_check_due {
+            return (self.boot_status().await, false);
+        }
+
+        let _refresh_guard = self.refresh_lock.lock().await;
+        let Ok(ep) = self.discover_gateway().await else {
+            return (self.boot_status().await, false);
+        };
+        let instance_changed = ep.instance_id != cached.endpoint.instance_id
+            || ep.api_origin != cached.endpoint.api_origin;
+        if instance_changed {
+            *self.cached.write().await = Some(build_cached_gateway(ep));
+            self.mark_boot_ready(1).await;
+        }
+        (self.boot_status().await, instance_changed)
+    }
+
     async fn run_ensure_verdict(&self) -> Result<(GatewayEndpoint, Option<String>, bool), String> {
         #[cfg(test)]
         if let Some(hook) = &self.verdict_hook {
@@ -515,6 +653,8 @@ impl GatewayClient {
             let mut status = self.boot_status.write().await;
             status.stale_restart_required = false;
             status.stale_restart_detail = None;
+            drop(status);
+            self.record_code_check().await;
             return Ok(endpoint);
         }
 
@@ -523,6 +663,7 @@ impl GatewayClient {
             seen.insert(endpoint.instance_id.clone())
         };
         if !should_restart {
+            self.record_code_check().await;
             return Ok(endpoint);
         }
 
@@ -536,6 +677,8 @@ impl GatewayClient {
             let mut status = self.boot_status.write().await;
             status.stale_restart_required = true;
             status.stale_restart_detail = Some(reason);
+            drop(status);
+            self.record_code_check().await;
             return Ok(endpoint);
         }
 
@@ -547,6 +690,7 @@ impl GatewayClient {
             status.stale_restart_required = false;
             status.stale_restart_detail = None;
         }
+        self.record_code_check().await;
         Ok(re_endpoint)
     }
 
@@ -577,6 +721,15 @@ impl GatewayClient {
         profile: Option<&str>,
         scope: Option<&str>,
     ) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(hook) = &self.ticket_hook {
+            return (hook)(
+                purpose.to_string(),
+                profile.map(ToString::to_string),
+                scope.map(ToString::to_string),
+            )
+            .await;
+        }
         let cached = self.ensure_cached().await?;
         match mint_ticket_once(&cached, purpose, profile, scope).await {
             Ok(ticket) => Ok(ticket),
@@ -1515,5 +1668,120 @@ mod tests {
         assert!(!after_force.stale_restart_required);
         assert!(after_force.stale_restart_detail.is_none());
         assert_eq!(restart_forces.lock().await.as_slice(), &[false, true]);
+    }
+
+    #[tokio::test]
+    async fn test_recheck_health_fast_path_and_dead_probe_recovery() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock health");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let http_client = reqwest::Client::new();
+        let discover_calls = Arc::new(AtomicUsize::new(0));
+        let dc = discover_calls.clone();
+        let healthy_ep = GatewayEndpoint {
+            api_origin: format!("http://127.0.0.1:{}", port),
+            instance_id: "inst-alive".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: Some("sha-1".to_string()),
+        };
+        let client = GatewayClient::with_endpoint_and_discover_hook(
+            healthy_ep.clone(),
+            Arc::new(move || {
+                let counter = dc.clone();
+                Box::pin(async move {
+                    let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    Ok(GatewayEndpoint {
+                        api_origin: format!("http://127.0.0.1:{}", 64000 + n),
+                        instance_id: format!("inst-discovered-{}", n),
+                        profile_id: r"C:\Users\Example\Hermes".to_string(),
+                        control_home: None,
+                        runtime_protocol: 1,
+                        capabilities: vec!["session-authority-v1".to_string()],
+                        code_sha: Some("sha-2".to_string()),
+                    })
+                })
+            }),
+        );
+
+        let (fast_status, fast_reconnected) = client.recheck_health(&http_client, false).await;
+        assert_eq!(fast_status.state, "ready");
+        assert!(!fast_reconnected);
+        assert_eq!(discover_calls.load(Ordering::SeqCst), 0);
+
+        let (forced_status, forced_reconnected) = client.recheck_health(&http_client, true).await;
+        assert_eq!(forced_status.state, "ready");
+        assert!(forced_reconnected);
+        assert_eq!(discover_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            client.ensure_cached().await.unwrap().endpoint.instance_id,
+            "inst-discovered-1"
+        );
+
+        server.abort();
+
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind dead port");
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let recover_calls = Arc::new(AtomicUsize::new(0));
+        let rc = recover_calls.clone();
+        let dead_ep = GatewayEndpoint {
+            api_origin: format!("http://127.0.0.1:{}", dead_port),
+            instance_id: "inst-dead".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
+        };
+        let recovering_client = GatewayClient::with_endpoint_and_discover_hook(
+            dead_ep,
+            Arc::new(move || {
+                let counter = rc.clone();
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(GatewayEndpoint {
+                        api_origin: "http://127.0.0.1:64699".to_string(),
+                        instance_id: "inst-recovered".to_string(),
+                        profile_id: r"C:\Users\Example\Hermes".to_string(),
+                        control_home: None,
+                        runtime_protocol: 1,
+                        capabilities: vec!["session-authority-v1".to_string()],
+                        code_sha: None,
+                    })
+                })
+            }),
+        );
+
+        let (rec_status, reconnected) = recovering_client.recheck_health(&http_client, false).await;
+        assert_eq!(rec_status.state, "ready");
+        assert!(reconnected);
+        assert_eq!(recover_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            recovering_client.ensure_cached().await.unwrap().endpoint.instance_id,
+            "inst-recovered"
+        );
     }
 }

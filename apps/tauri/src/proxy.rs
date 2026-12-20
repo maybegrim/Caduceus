@@ -5,8 +5,9 @@ use crate::updater::{
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Query, Request, State};
-use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{HeaderName, HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
 use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::Router;
@@ -18,6 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
@@ -56,6 +58,7 @@ struct ProxyState {
     http_client: reqwest::Client,
     profiles_cache: Arc<RwLock<Option<(Instant, Vec<String>)>>>,
     local_file_ticket: String,
+    bound_port: Arc<OnceLock<u16>>,
     #[cfg(test)]
     hermes_home_override: Option<PathBuf>,
 }
@@ -95,11 +98,15 @@ async fn start_proxy_with_ports(
         .build()
         .map_err(|e| format!("failed to build http client: {}", e))?;
 
+    let bound_port = Arc::new(OnceLock::new());
+    let _ = bound_port.set(port);
+
     let state = Arc::new(ProxyState {
         config,
         http_client,
         profiles_cache: Arc::new(RwLock::new(None)),
         local_file_ticket: uuid::Uuid::new_v4().to_string(),
+        bound_port,
         #[cfg(test)]
         hermes_home_override: None,
     });
@@ -113,8 +120,127 @@ async fn start_proxy_with_ports(
     Ok((port, handle))
 }
 
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn has_valid_session_token(headers: &HeaderMap, expected: &str) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
+    if let Some(val) = headers
+        .get("x-hermes-session-token")
+        .and_then(|v| v.to_str().ok())
+    {
+        if constant_time_eq(val.trim(), expected) {
+            return true;
+        }
+    }
+    if let Some(auth) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        let mut parts = auth.splitn(2, ' ');
+        if let (Some(scheme), Some(token)) = (parts.next(), parts.next()) {
+            if scheme.eq_ignore_ascii_case("bearer") && constant_time_eq(token.trim(), expected) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_loopback_host_port(host: &str) -> Option<u16> {
+    let trimmed = host.trim();
+    if let Some(port_str) = trimmed.strip_prefix("127.0.0.1:") {
+        return port_str.parse::<u16>().ok();
+    }
+    if let Some(port_str) = trimmed.strip_prefix("localhost:") {
+        return port_str.parse::<u16>().ok();
+    }
+    None
+}
+
+fn is_allowed_loopback_origin(
+    origin: &str,
+    bound_port: Option<u16>,
+    host_header: Option<&str>,
+) -> bool {
+    let Ok(parsed) = Url::parse(origin.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    if !matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost")) {
+        return false;
+    }
+    if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(origin_port) = parsed.port_or_known_default() else {
+        return false;
+    };
+    let expected_port = bound_port.or_else(|| host_header.and_then(parse_loopback_host_port));
+    expected_port == Some(origin_port)
+}
+
+fn csrf_forbidden_response() -> Response {
+    let payload = serde_json::json!({
+        "error": "Forbidden: missing or invalid session token"
+    });
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header(CONTENT_TYPE, "application/json")
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(payload.to_string()))
+        .unwrap_or_else(|_| StatusCode::FORBIDDEN.into_response())
+}
+
+async fn enforce_local_csrf(
+    State(state): State<Arc<ProxyState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if has_valid_session_token(req.headers(), &state.config.session_token) {
+        return next.run(req).await;
+    }
+
+    let is_safe_method = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !is_safe_method {
+        return csrf_forbidden_response();
+    }
+
+    let sec_fetch_site = req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok());
+    if sec_fetch_site
+        .map(|s| s.eq_ignore_ascii_case("cross-site"))
+        .unwrap_or(false)
+    {
+        return csrf_forbidden_response();
+    }
+
+    if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        let host = req.headers().get("host").and_then(|v| v.to_str().ok());
+        if !is_allowed_loopback_origin(origin, state.bound_port.get().copied(), host) {
+            return csrf_forbidden_response();
+        }
+    }
+
+    next.run(req).await
+}
+
 fn build_proxy_router(state: Arc<ProxyState>) -> Router {
-    Router::new()
+    let protected = Router::new()
         .route("/__hermesbot/window/start-drag", post(handle_window_start_drag))
         .route("/__hermesbot/window/minimize", post(handle_window_minimize))
         .route(
@@ -125,9 +251,11 @@ fn build_proxy_router(state: Arc<ProxyState>) -> Router {
         .route("/__hermesbot/window/state", get(handle_window_state))
         .route("/__hermesbot/open-external", post(handle_open_external))
         .route("/__hermesbot/reveal-logs", post(handle_reveal_logs))
+        .route("/__hermesbot/dialog/pick-folder", post(handle_pick_folder))
         .route("/__hermesbot/gateway/status", get(handle_gateway_status))
         .route("/__hermesbot/gateway/ensure", post(handle_gateway_ensure))
         .route("/__hermesbot/gateway/restart", post(handle_gateway_restart))
+        .route("/__hermesbot/gateway/recheck", post(handle_gateway_recheck))
         .route("/__hermesbot/app/update/status", get(handle_app_update_status))
         .route("/__hermesbot/app/update/check", post(handle_app_update_check))
         .route(
@@ -151,6 +279,13 @@ fn build_proxy_router(state: Arc<ProxyState>) -> Router {
         .route("/api/webapp/socket-ticket", post(handle_socket_ticket))
         .route("/api", any(handle_api))
         .route("/api/{*rest}", any(handle_api))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_local_csrf,
+        ));
+
+    Router::new()
+        .merge(protected)
         .fallback(any(handle_frontend))
         .with_state(state)
 }
@@ -259,6 +394,113 @@ async fn handle_gateway_restart(
         }
         Err(e) => json_error(StatusCode::BAD_GATEWAY, &e),
     }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GatewayRecheckBody {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn handle_gateway_recheck(
+    State(state): State<Arc<ProxyState>>,
+    body: Body,
+) -> Response {
+    let raw = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+    let force = if raw.is_empty() {
+        false
+    } else {
+        serde_json::from_slice::<GatewayRecheckBody>(&raw)
+            .map(|b| b.force)
+            .unwrap_or(false)
+    };
+    let (status, reconnected) = state
+        .config
+        .gateway
+        .recheck_health(&state.http_client, force)
+        .await;
+    let mut obj = serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(map) = obj.as_object_mut() {
+        map.insert("reconnected".to_string(), serde_json::Value::Bool(reconnected));
+    }
+    json_ok(obj)
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PickFolderBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    default_path: Option<String>,
+    #[serde(default)]
+    multiple: Option<bool>,
+}
+
+async fn handle_pick_folder(
+    State(state): State<Arc<ProxyState>>,
+    body: Body,
+) -> Response {
+    let raw = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+    let req: PickFolderBody = if raw.is_empty() {
+        PickFolderBody::default()
+    } else {
+        match serde_json::from_slice(&raw) {
+            Ok(v) => v,
+            Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload"),
+        }
+    };
+    let Some(app) = state.config.app_handle.as_ref().and_then(|slot| slot.get()) else {
+        return json_ok(serde_json::json!({ "paths": [] }));
+    };
+
+    let mut builder = app.dialog().file();
+    if let Some(title) = req.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        builder = builder.set_title(title);
+    }
+    if let Some(default_path) = req
+        .default_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        builder = builder.set_directory(default_path);
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+    if req.multiple.unwrap_or(true) {
+        builder.pick_folders(move |picked| {
+            let paths = picked
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| match p.into_path() {
+                    Ok(path) => path.to_string_lossy().into_owned(),
+                    Err(fp) => fp.to_string(),
+                })
+                .collect();
+            let _ = tx.send(paths);
+        });
+    } else {
+        builder.pick_folder(move |picked| {
+            let paths = picked
+                .into_iter()
+                .map(|p| match p.into_path() {
+                    Ok(path) => path.to_string_lossy().into_owned(),
+                    Err(fp) => fp.to_string(),
+                })
+                .collect();
+            let _ = tx.send(paths);
+        });
+    }
+
+    let paths = rx.await.unwrap_or_default();
+    json_ok(serde_json::json!({ "paths": paths }))
 }
 
 async fn handle_backend_update_status(State(state): State<Arc<ProxyState>>) -> Response {
@@ -723,8 +965,8 @@ async fn handle_reveal_logs(State(state): State<Arc<ProxyState>>) -> Response {
 pub fn inject_bootstrap_html(html: &str, session_token: &str) -> String {
     let quoted_token = serde_json::to_string(session_token).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
-        "<script>window.__HERMES_UI_SURFACE__=\"webapp\";window.__HERMES_BASE_PATH__=\"\";window.__HERMES_AUTH_REQUIRED__=false;window.__HERMES_DASHBOARD_PROFILE__=\"default\";window.__HERMESBOT_FRAMELESS__=true;window.__HERMESBOT_WINDOW__={{startDrag:()=>fetch('/__hermesbot/window/start-drag',{{method:'POST'}}),minimize:()=>fetch('/__hermesbot/window/minimize',{{method:'POST'}}),toggleMaximize:()=>fetch('/__hermesbot/window/toggle-maximize',{{method:'POST'}}).then(r=>r.json()),close:()=>fetch('/__hermesbot/window/close',{{method:'POST'}}),getState:()=>fetch('/__hermesbot/window/state').then(r=>r.json()),openExternal:(url)=>fetch('/__hermesbot/open-external',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{url}})}}).then(r=>r.json()),revealLogs:()=>fetch('/__hermesbot/reveal-logs',{{method:'POST'}}).then(r=>r.json())}};try{{sessionStorage.setItem(\"hermes.webapp.session.v1:\"+JSON.stringify([location.origin,\"\"]),{});}}catch(e){{}}(function(){{var skip='button,a,input,textarea,select,[role=\"button\"],[contenteditable],[data-no-drag]';document.addEventListener('mousedown',function(e){{if(e.button!==0)return;var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.startDrag();}});document.addEventListener('dblclick',function(e){{var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.toggleMaximize();}});}})();</script>",
-        quoted_token
+        "<script>window.__HERMES_UI_SURFACE__=\"webapp\";window.__HERMES_BASE_PATH__=\"\";window.__HERMES_AUTH_REQUIRED__=false;window.__HERMES_DASHBOARD_PROFILE__=\"default\";window.__HERMESBOT_FRAMELESS__=true;window.__HERMESBOT_SESSION_TOKEN__={tok};window.__HERMESBOT_WINDOW__={{startDrag:()=>fetch('/__hermesbot/window/start-drag',{{method:'POST',headers:{{'X-Hermes-Session-Token':{tok}}}}}),minimize:()=>fetch('/__hermesbot/window/minimize',{{method:'POST',headers:{{'X-Hermes-Session-Token':{tok}}}}}),toggleMaximize:()=>fetch('/__hermesbot/window/toggle-maximize',{{method:'POST',headers:{{'X-Hermes-Session-Token':{tok}}}}}).then(r=>r.json()),close:()=>fetch('/__hermesbot/window/close',{{method:'POST',headers:{{'X-Hermes-Session-Token':{tok}}}}}),getState:()=>fetch('/__hermesbot/window/state',{{headers:{{'X-Hermes-Session-Token':{tok}}}}}).then(r=>r.json()),openExternal:(url)=>fetch('/__hermesbot/open-external',{{method:'POST',headers:{{'Content-Type':'application/json','X-Hermes-Session-Token':{tok}}},body:JSON.stringify({{url}})}}).then(r=>r.json()),revealLogs:()=>fetch('/__hermesbot/reveal-logs',{{method:'POST',headers:{{'X-Hermes-Session-Token':{tok}}}}}).then(r=>r.json())}};try{{sessionStorage.setItem(\"hermes.webapp.session.v1:\"+JSON.stringify([location.origin,\"\"]),{tok});}}catch(e){{}}(function(){{var skip='button,a,input,textarea,select,[role=\"button\"],[contenteditable],[data-no-drag]';document.addEventListener('mousedown',function(e){{if(e.button!==0)return;var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.startDrag();}});document.addEventListener('dblclick',function(e){{var t=e.target;if(!t||!t.closest)return;if(!t.closest('[data-tauri-drag-region]')||t.closest(skip))return;if(window.__HERMESBOT_WINDOW__)window.__HERMESBOT_WINDOW__.toggleMaximize();}});}})();</script>",
+        tok = quoted_token
     );
 
     let lower = html.to_ascii_lowercase();
@@ -1021,14 +1263,20 @@ async fn fetch_gateway_json(
         .mint_ticket("native-http", profile, None)
         .await?;
     let url = format!("{}{}", api_origin, path_and_query);
-    let resp = state
+    let resp = match state
         .http_client
         .get(&url)
         .header("host", gw_host)
         .header("x-hermes-gateway-ticket", &ticket)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            state.config.gateway.invalidate().await;
+            return Err(e.to_string());
+        }
+    };
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
@@ -1501,38 +1749,79 @@ async fn handle_api_http(state: Arc<ProxyState>, req: Request) -> Response {
 
     let forwarded_query =
         strip_local_file_ticket_query(&path, query.as_deref(), &state.local_file_ticket);
-    let target_url = match &forwarded_query {
-        Some(q) => format!("{}{}?{}", endpoint.api_origin, path, q),
-        None => format!("{}{}", endpoint.api_origin, path),
-    };
-
     let reqwest_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
         Ok(m) => m,
         Err(e) => return json_error(StatusCode::BAD_REQUEST, &e.to_string()),
     };
 
-    let mut upstream = state.http_client.request(reqwest_method, &target_url);
-    for (name, value) in &req_headers {
-        if should_strip_request_header(name.as_str()) {
-            continue;
-        }
-        if let Ok(rn) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()) {
-            if let Ok(rv) = reqwest::header::HeaderValue::from_bytes(value.as_bytes()) {
-                upstream = upstream.header(rn, rv);
+    let build_upstream = |api_origin: &str, host: &str, tok: &str| {
+        let target_url = match &forwarded_query {
+            Some(q) => format!("{}{}?{}", api_origin, path, q),
+            None => format!("{}{}", api_origin, path),
+        };
+        let mut upstream = state
+            .http_client
+            .request(reqwest_method.clone(), &target_url);
+        for (name, value) in &req_headers {
+            if should_strip_request_header(name.as_str()) {
+                continue;
+            }
+            if let Ok(rn) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()) {
+                if let Ok(rv) = reqwest::header::HeaderValue::from_bytes(value.as_bytes()) {
+                    upstream = upstream.header(rn, rv);
+                }
             }
         }
-    }
-    upstream = upstream.header("host", gw_host.as_str());
-    upstream = upstream.header("x-hermes-gateway-ticket", &ticket);
-    if !body_bytes.is_empty() {
-        upstream = upstream.body(body_bytes);
-    }
+        upstream = upstream.header("host", host);
+        upstream = upstream.header("x-hermes-gateway-ticket", tok);
+        if !body_bytes.is_empty() {
+            upstream = upstream.body(body_bytes.clone());
+        }
+        upstream
+    };
 
-    let resp = match upstream.send().await {
+    let resp = match build_upstream(&endpoint.api_origin, gw_host, &ticket)
+        .send()
+        .await
+    {
         Ok(r) => r,
-        Err(e) => {
+        Err(first_err) => {
             state.config.gateway.invalidate().await;
-            return json_error(StatusCode::BAD_GATEWAY, &format!("gateway request failed: {}", e));
+            let refreshed = match state.config.gateway.refresh_cached().await {
+                Ok(c) => c,
+                Err(_) => {
+                    return json_error(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("gateway request failed: {}", first_err),
+                    );
+                }
+            };
+            let retry_ticket = match state
+                .config
+                .gateway
+                .mint_ticket(purpose, profile.as_deref(), None)
+                .await
+            {
+                Ok(t) => t,
+                Err(e) => return json_error(StatusCode::BAD_GATEWAY, &e),
+            };
+            match build_upstream(
+                &refreshed.endpoint.api_origin,
+                &refreshed.gw_host,
+                &retry_ticket,
+            )
+            .send()
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    state.config.gateway.invalidate().await;
+                    return json_error(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("gateway request failed: {}", e),
+                    );
+                }
+            }
         }
     };
 
@@ -1645,6 +1934,7 @@ async fn handle_api_ws(
     let (upstream_ws, upstream_resp) = match tokio_tungstenite::connect_async(client_req).await {
         Ok(pair) => pair,
         Err(e) => {
+            state.config.gateway.invalidate().await;
             return json_error(
                 StatusCode::BAD_GATEWAY,
                 &format!("gateway websocket connect failed: {}", e),
@@ -2120,12 +2410,15 @@ mod tests {
         assert!(out.contains("window.__HERMES_AUTH_REQUIRED__=false"));
         assert!(out.contains("window.__HERMES_DASHBOARD_PROFILE__=\"default\""));
         assert!(out.contains("window.__HERMESBOT_FRAMELESS__=true"));
+        assert!(out.contains("window.__HERMESBOT_SESSION_TOKEN__=\"tok-123\""));
         assert!(out.contains("window.__HERMESBOT_WINDOW__="));
         assert!(out.contains("openExternal:"));
         assert!(out.contains("revealLogs:"));
+        assert!(out.contains("'X-Hermes-Session-Token':\"tok-123\""));
         assert!(out.contains("data-tauri-drag-region"));
         assert!(out.contains("hermes.webapp.session.v1:"));
         assert!(out.contains("\"tok-123\""));
+        assert_eq!(out.matches("'X-Hermes-Session-Token':\"tok-123\"").count(), 7);
     }
 
     #[test]
@@ -2419,11 +2712,13 @@ mod tests {
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
             local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
             hermes_home_override: Some(temp_home.clone()),
         });
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
         let app = build_proxy_router(state);
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -2434,6 +2729,7 @@ mod tests {
 
         let ticket_resp = client
             .post(format!("{}/api/files/ticket", base))
+            .header("X-Hermes-Session-Token", "sess-token-xyz")
             .send()
             .await
             .expect("files ticket");
@@ -2448,6 +2744,7 @@ mod tests {
         let payload = b"hello caduceus upload";
         let default_resp = client
             .post(format!("{}/api/chat/file-upload", base))
+            .header("X-Hermes-Session-Token", "sess-token-xyz")
             .header(
                 "content-type",
                 format!("multipart/form-data; boundary={}", boundary),
@@ -2466,6 +2763,7 @@ mod tests {
 
         let named_resp = client
             .post(format!("{}/api/chat/file-upload?profile=atlas", base))
+            .header("X-Hermes-Session-Token", "sess-token-xyz")
             .header(
                 "content-type",
                 format!("multipart/form-data; boundary={}", boundary),
@@ -2483,6 +2781,7 @@ mod tests {
 
         let missing_profile_resp = client
             .post(format!("{}/api/chat/file-upload?profile=deleted-bot", base))
+            .header("X-Hermes-Session-Token", "sess-token-xyz")
             .header(
                 "content-type",
                 format!("multipart/form-data; boundary={}", boundary),
@@ -2496,6 +2795,7 @@ mod tests {
 
         let bad_profile_resp = client
             .post(format!("{}/api/chat/file-upload?profile=..%2Fescape", base))
+            .header("X-Hermes-Session-Token", "sess-token-xyz")
             .header(
                 "content-type",
                 format!("multipart/form-data; boundary={}", boundary),
@@ -2508,6 +2808,7 @@ mod tests {
 
         let missing_field_resp = client
             .post(format!("{}/api/chat/file-upload", base))
+            .header("X-Hermes-Session-Token", "sess-token-xyz")
             .header(
                 "content-type",
                 format!("multipart/form-data; boundary={}", boundary),
@@ -2524,6 +2825,7 @@ mod tests {
         let oversized = vec![0u8; MAX_CHAT_FILE_UPLOAD_BYTES + 1];
         let oversized_resp = client
             .post(format!("{}/api/chat/file-upload", base))
+            .header("X-Hermes-Session-Token", "sess-token-xyz")
             .header(
                 "content-type",
                 format!("multipart/form-data; boundary={}", boundary),
@@ -2565,11 +2867,13 @@ mod tests {
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
             local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
             hermes_home_override: None,
         });
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
         let app = build_proxy_router(state);
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -2580,6 +2884,7 @@ mod tests {
 
         let gw_status_resp = client
             .get(format!("{}/__hermesbot/gateway/status", base))
+            .header("X-Hermes-Session-Token", "sess-token-boot")
             .send()
             .await
             .expect("gateway status");
@@ -2593,6 +2898,7 @@ mod tests {
 
         let gw_ensure_resp = client
             .post(format!("{}/__hermesbot/gateway/ensure", base))
+            .header("X-Hermes-Session-Token", "sess-token-boot")
             .send()
             .await
             .expect("gateway ensure");
@@ -2603,6 +2909,7 @@ mod tests {
 
         let backend_status_resp = client
             .get(format!("{}/__hermesbot/backend/update/status", base))
+            .header("X-Hermes-Session-Token", "sess-token-boot")
             .send()
             .await
             .expect("backend update status");
@@ -2645,11 +2952,13 @@ mod tests {
             http_client: reqwest::Client::new(),
             profiles_cache: Arc::new(RwLock::new(None)),
             local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
             hermes_home_override: None,
         });
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
         let app = build_proxy_router(state);
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -2660,6 +2969,7 @@ mod tests {
 
         let resp = client
             .post(format!("{}/__hermesbot/gateway/restart", base))
+            .header("X-Hermes-Session-Token", "sess-token-restart")
             .header("content-type", "application/json")
             .body(r#"{"force":false}"#)
             .send()
@@ -2674,6 +2984,398 @@ mod tests {
             .unwrap_or("")
             .contains("live session"));
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_csrf_hardening_blocks_unauth_and_cross_site() {
+        let temp_static = std::env::temp_dir().join(format!(
+            "caduceus-csrf-static-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_static).expect("create static dir");
+        std::fs::write(
+            temp_static.join("index.html"),
+            "<!doctype html><html><head></head><body>ok</body></html>",
+        )
+        .expect("write index");
+
+        let ep = crate::gateway::GatewayEndpoint {
+            api_origin: "http://127.0.0.1:64692".to_string(),
+            instance_id: "inst-csrf".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
+        };
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: Arc::new(GatewayClient::with_endpoint(ep)),
+                dev_url: None,
+                static_dir: Some(temp_static.clone()),
+                session_token: "csrf-secret-token".to_string(),
+                app_handle: None,
+                updater: None,
+                backend_updater: None,
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
+            hermes_home_override: None,
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{}", port);
+
+        let index_resp = client.get(format!("{}/", base)).send().await.unwrap();
+        assert_eq!(index_resp.status(), reqwest::StatusCode::OK);
+        let index_html = index_resp.text().await.unwrap();
+        assert!(index_html.contains("window.__HERMESBOT_SESSION_TOKEN__=\"csrf-secret-token\""));
+
+        let unauth_post = client
+            .post(format!("{}/__hermesbot/gateway/ensure", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_post.status(), reqwest::StatusCode::FORBIDDEN);
+        let err_json: serde_json::Value =
+            serde_json::from_str(&unauth_post.text().await.unwrap()).unwrap();
+        assert_eq!(
+            err_json["error"],
+            "Forbidden: missing or invalid session token"
+        );
+
+        let unauth_upload = client
+            .post(format!("{}/api/chat/file-upload", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_upload.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let unauth_picker = client
+            .post(format!("{}/__hermesbot/dialog/pick-folder", base))
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_picker.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let wrong_tok = client
+            .post(format!("{}/__hermesbot/gateway/ensure", base))
+            .header("X-Hermes-Session-Token", "wrong-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_tok.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let cross_site_get = client
+            .get(format!("{}/__hermesbot/gateway/status", base))
+            .header("Sec-Fetch-Site", "cross-site")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_site_get.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let evil_origin_get = client
+            .get(format!("{}/__hermesbot/gateway/status", base))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil_origin_get.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let wrong_port_origin = client
+            .get(format!("{}/__hermesbot/gateway/status", base))
+            .header("Origin", format!("http://127.0.0.1:{}", port.wrapping_add(1)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_port_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let same_origin_get = client
+            .get(format!("{}/__hermesbot/gateway/status", base))
+            .header("Origin", format!("http://127.0.0.1:{}", port))
+            .header("Sec-Fetch-Site", "same-origin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(same_origin_get.status(), reqwest::StatusCode::OK);
+
+        let header_ok = client
+            .post(format!("{}/__hermesbot/gateway/ensure", base))
+            .header("X-Hermes-Session-Token", "csrf-secret-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(header_ok.status(), reqwest::StatusCode::OK);
+
+        let bearer_ok = client
+            .post(format!("{}/__hermesbot/dialog/pick-folder", base))
+            .header("Authorization", "Bearer csrf-secret-token")
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bearer_ok.status(), reqwest::StatusCode::OK);
+        let picker_json: serde_json::Value =
+            serde_json::from_str(&bearer_ok.text().await.unwrap()).unwrap();
+        assert_eq!(picker_json["paths"], serde_json::json!([]));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&temp_static);
+    }
+
+    #[tokio::test]
+    async fn test_handle_api_http_dead_port_retries_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind dead");
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let live_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind live");
+        let live_port = live_listener.local_addr().unwrap().port();
+        let upstream = tokio::spawn(async move {
+            let (mut sock, _) = live_listener.accept().await.expect("accept live");
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&buf[..n]);
+            assert!(req_str.to_ascii_lowercase().contains("x-hermes-gateway-ticket: ticket-2"));
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                )
+                .await;
+        });
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let ticket_calls = Arc::new(AtomicUsize::new(0));
+        let rc = refresh_calls.clone();
+        let tc = ticket_calls.clone();
+
+        let dead_ep = crate::gateway::GatewayEndpoint {
+            api_origin: format!("http://127.0.0.1:{}", dead_port),
+            instance_id: "inst-old".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
+        };
+        let gateway = Arc::new(GatewayClient::with_recovery_hooks_for_test(
+            dead_ep,
+            Arc::new(move || {
+                let counter = rc.clone();
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::gateway::GatewayEndpoint {
+                        api_origin: format!("http://127.0.0.1:{}", live_port),
+                        instance_id: "inst-new".to_string(),
+                        profile_id: r"C:\Users\Example\Hermes".to_string(),
+                        control_home: None,
+                        runtime_protocol: 1,
+                        capabilities: vec!["session-authority-v1".to_string()],
+                        code_sha: None,
+                    })
+                })
+            }),
+            Some(Arc::new(move |_, _, _| {
+                let counter = tc.clone();
+                Box::pin(async move {
+                    let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    Ok(format!("ticket-{}", n))
+                })
+            })),
+        ));
+
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: gateway.clone(),
+                dev_url: None,
+                static_dir: None,
+                session_token: "retry-tok".to_string(),
+                app_handle: None,
+                updater: None,
+                backend_updater: None,
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
+            hermes_home_override: None,
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+        let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("http://127.0.0.1:{}/api/ping", port))
+            .header("X-Hermes-Session-Token", "retry-tok")
+            .header("content-type", "application/json")
+            .body(r#"{"msg":"hi"}"#)
+            .send()
+            .await
+            .expect("retry request");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), r#"{"ok":true}"#);
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ticket_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            gateway.ensure_cached().await.unwrap().endpoint.instance_id,
+            "inst-new"
+        );
+
+        let _ = upstream.await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_handle_api_ws_invalidates_cache_on_failed_dial() {
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind dead");
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let dead_ep = crate::gateway::GatewayEndpoint {
+            api_origin: format!("http://127.0.0.1:{}", dead_port),
+            instance_id: "inst-ws-dead".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
+        };
+        let gateway = Arc::new(GatewayClient::with_endpoint(dead_ep));
+        assert!(gateway.has_cached().await);
+
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: gateway.clone(),
+                dev_url: None,
+                static_dir: None,
+                session_token: "ws-tok".to_string(),
+                app_handle: None,
+                updater: None,
+                backend_updater: None,
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
+            hermes_home_override: None,
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+        let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ws_url = format!("ws://127.0.0.1:{}/api/ws", port);
+        let mut req = ws_url.into_client_request().unwrap();
+        req.headers_mut().insert(
+            "origin",
+            format!("http://127.0.0.1:{}", port).parse().unwrap(),
+        );
+        let err = tokio_tungstenite::connect_async(req)
+            .await
+            .expect_err("expected 502 on dead upstream");
+        match err {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status(), http::StatusCode::BAD_GATEWAY);
+            }
+            other => panic!("unexpected ws error: {}", other),
+        }
+        assert!(!gateway.has_cached().await);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_gateway_recheck_route_returns_reconnected_flag() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind health");
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_server = tokio::spawn(async move {
+            let (mut sock, _) = mock_listener.accept().await.expect("accept");
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        });
+
+        let ep = crate::gateway::GatewayEndpoint {
+            api_origin: format!("http://127.0.0.1:{}", mock_port),
+            instance_id: "inst-recheck".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
+        };
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: Arc::new(GatewayClient::with_endpoint(ep)),
+                dev_url: None,
+                static_dir: None,
+                session_token: "recheck-tok".to_string(),
+                app_handle: None,
+                updater: None,
+                backend_updater: None,
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            bound_port: Arc::new(OnceLock::new()),
+            hermes_home_override: None,
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+        let port = listener.local_addr().unwrap().port();
+        let _ = state.bound_port.set(port);
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("http://127.0.0.1:{}/__hermesbot/gateway/recheck", port))
+            .header("X-Hermes-Session-Token", "recheck-tok")
+            .header("content-type", "application/json")
+            .body(r#"{"force":false}"#)
+            .send()
+            .await
+            .expect("recheck route");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let json: serde_json::Value =
+            serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+        assert_eq!(json["state"], "ready");
+        assert_eq!(json["reconnected"], false);
+
+        mock_server.abort();
         server.abort();
     }
 }
