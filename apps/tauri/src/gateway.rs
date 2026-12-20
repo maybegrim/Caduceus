@@ -27,6 +27,8 @@ pub struct GatewayEndpoint {
     pub runtime_protocol: u32,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub code_sha: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +37,8 @@ struct GatewayEnsureResponse {
     reason_code: Option<String>,
     detail: Option<String>,
     endpoint: Option<GatewayEndpoint>,
+    #[serde(default)]
+    client_code_sha: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +88,28 @@ fn build_cached_gateway(endpoint: GatewayEndpoint) -> CachedGateway {
 }
 
 #[cfg(test)]
+type VerdictHook = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<(GatewayEndpoint, Option<String>, bool), String>,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(test)]
+pub(crate) type RestartHook = Arc<
+    dyn Fn(
+            String,
+            bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[cfg(test)]
 type DiscoverHook = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<GatewayEndpoint, String>> + Send>>
         + Send
@@ -96,6 +122,8 @@ pub struct GatewayBootStatus {
     pub state: String,
     pub attempt: u32,
     pub detail: Option<String>,
+    pub stale_restart_required: bool,
+    pub stale_restart_detail: Option<String>,
 }
 
 impl GatewayBootStatus {
@@ -104,6 +132,8 @@ impl GatewayBootStatus {
             state: "idle".to_string(),
             attempt: 0,
             detail: None,
+            stale_restart_required: false,
+            stale_restart_detail: None,
         }
     }
 
@@ -112,6 +142,8 @@ impl GatewayBootStatus {
             state: "ready".to_string(),
             attempt,
             detail: None,
+            stale_restart_required: false,
+            stale_restart_detail: None,
         }
     }
 }
@@ -120,10 +152,13 @@ pub struct GatewayClient {
     cached: Arc<RwLock<Option<CachedGateway>>>,
     boot_status: Arc<RwLock<GatewayBootStatus>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    restarted_stale_instances: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
     hermes_bin: Option<String>,
     retry_delays: [Duration; 2],
     #[cfg(test)]
-    discover_hook: Option<DiscoverHook>,
+    verdict_hook: Option<VerdictHook>,
+    #[cfg(test)]
+    restart_hook: Option<RestartHook>,
 }
 
 impl GatewayClient {
@@ -132,10 +167,15 @@ impl GatewayClient {
             cached: Arc::new(RwLock::new(None)),
             boot_status: Arc::new(RwLock::new(GatewayBootStatus::idle())),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
             hermes_bin: std::env::var("HERMES_BIN").ok().filter(|s| !s.trim().is_empty()),
             retry_delays: [Duration::from_secs(2), Duration::from_secs(4)],
             #[cfg(test)]
-            discover_hook: None,
+            verdict_hook: None,
+            #[cfg(test)]
+            restart_hook: None,
         }
     }
 
@@ -144,22 +184,56 @@ impl GatewayClient {
             cached: Arc::new(RwLock::new(Some(build_cached_gateway(endpoint)))),
             boot_status: Arc::new(RwLock::new(GatewayBootStatus::ready(1))),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
             hermes_bin: None,
             retry_delays: [Duration::from_secs(2), Duration::from_secs(4)],
             #[cfg(test)]
-            discover_hook: None,
+            verdict_hook: None,
+            #[cfg(test)]
+            restart_hook: None,
         }
     }
 
     #[cfg(test)]
     fn with_discover_hook(hook: DiscoverHook) -> Self {
+        let wrapped: VerdictHook = Arc::new(move || {
+            let fut = (hook)();
+            Box::pin(async move { fut.await.map(|ep| (ep, None, false)) })
+        });
+        Self::with_verdict_hooks(wrapped, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_restart_hook_for_test(restart_hook: RestartHook) -> Self {
         Self {
             cached: Arc::new(RwLock::new(None)),
             boot_status: Arc::new(RwLock::new(GatewayBootStatus::idle())),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
             hermes_bin: None,
             retry_delays: [Duration::from_millis(5), Duration::from_millis(10)],
-            discover_hook: Some(hook),
+            verdict_hook: None,
+            restart_hook: Some(restart_hook),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_verdict_hooks(verdict_hook: VerdictHook, restart_hook: Option<RestartHook>) -> Self {
+        Self {
+            cached: Arc::new(RwLock::new(None)),
+            boot_status: Arc::new(RwLock::new(GatewayBootStatus::idle())),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            restarted_stale_instances: Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
+            hermes_bin: None,
+            retry_delays: [Duration::from_millis(5), Duration::from_millis(10)],
+            verdict_hook: Some(verdict_hook),
+            restart_hook,
         }
     }
 
@@ -167,11 +241,17 @@ impl GatewayClient {
         self.boot_status.read().await.clone()
     }
 
+    async fn mark_boot_ready(&self, attempt: u32) {
+        let mut status = self.boot_status.write().await;
+        status.state = "ready".to_string();
+        status.attempt = attempt;
+        status.detail = None;
+    }
+
     pub async fn begin_boot_if_needed(&self) -> (bool, GatewayBootStatus) {
         if self.cached.read().await.is_some() {
-            let status = GatewayBootStatus::ready(1);
-            *self.boot_status.write().await = status.clone();
-            return (false, status);
+            self.mark_boot_ready(1).await;
+            return (false, self.boot_status.read().await.clone());
         }
         let mut status = self.boot_status.write().await;
         if status.state == "idle" || status.state == "error" {
@@ -179,6 +259,8 @@ impl GatewayClient {
                 state: "starting".to_string(),
                 attempt: 1,
                 detail: None,
+                stale_restart_required: false,
+                stale_restart_detail: None,
             };
             *status = starting.clone();
             (true, starting)
@@ -191,7 +273,7 @@ impl GatewayClient {
         {
             let guard = self.cached.read().await;
             if let Some(cached) = guard.as_ref() {
-                *self.boot_status.write().await = GatewayBootStatus::ready(1);
+                self.mark_boot_ready(1).await;
                 return Ok(cached.endpoint.clone());
             }
         }
@@ -199,7 +281,7 @@ impl GatewayClient {
         {
             let guard = self.cached.read().await;
             if let Some(cached) = guard.as_ref() {
-                *self.boot_status.write().await = GatewayBootStatus::ready(1);
+                self.mark_boot_ready(1).await;
                 return Ok(cached.endpoint.clone());
             }
         }
@@ -207,16 +289,17 @@ impl GatewayClient {
         let max_attempts = 3u32;
         let mut last_err = String::new();
         for attempt in 1..=max_attempts {
-            *self.boot_status.write().await = GatewayBootStatus {
-                state: "starting".to_string(),
-                attempt,
-                detail: None,
-            };
+            {
+                let mut status = self.boot_status.write().await;
+                status.state = "starting".to_string();
+                status.attempt = attempt;
+                status.detail = None;
+            }
             match self.discover_gateway().await {
                 Ok(ep) => {
                     let cached = build_cached_gateway(ep.clone());
                     *self.cached.write().await = Some(cached);
-                    *self.boot_status.write().await = GatewayBootStatus::ready(attempt);
+                    self.mark_boot_ready(attempt).await;
                     return Ok(ep);
                 }
                 Err(err) => {
@@ -226,21 +309,19 @@ impl GatewayClient {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    *self.boot_status.write().await = GatewayBootStatus {
-                        state: "error".to_string(),
-                        attempt,
-                        detail: Some(last_err.clone()),
-                    };
+                    let mut status = self.boot_status.write().await;
+                    status.state = "error".to_string();
+                    status.attempt = attempt;
+                    status.detail = Some(last_err.clone());
                     return Err(last_err);
                 }
             }
         }
 
-        *self.boot_status.write().await = GatewayBootStatus {
-            state: "error".to_string(),
-            attempt: max_attempts,
-            detail: Some(last_err.clone()),
-        };
+        let mut status = self.boot_status.write().await;
+        status.state = "error".to_string();
+        status.attempt = max_attempts;
+        status.detail = Some(last_err.clone());
         Err(last_err)
     }
 
@@ -263,7 +344,7 @@ impl GatewayClient {
         let mut guard = self.cached.write().await;
         *guard = Some(cached.clone());
         drop(guard);
-        *self.boot_status.write().await = GatewayBootStatus::ready(1);
+        self.mark_boot_ready(1).await;
         Ok(cached)
     }
 
@@ -278,8 +359,45 @@ impl GatewayClient {
         let mut guard = self.cached.write().await;
         *guard = Some(cached.clone());
         drop(guard);
-        *self.boot_status.write().await = GatewayBootStatus::ready(1);
+        self.mark_boot_ready(1).await;
         Ok(cached)
+    }
+
+    pub async fn restart_owner(&self, force: bool) -> Result<GatewayBootStatus, String> {
+        let owner = {
+            let guard = self.cached.read().await;
+            guard
+                .as_ref()
+                .map(|c| gateway_owner_profile(&c.endpoint))
+                .unwrap_or_else(|| "default".to_string())
+        };
+        {
+            let mut status = self.boot_status.write().await;
+            status.state = "starting".to_string();
+            status.detail = Some("Restarting Hermes backend…".to_string());
+        }
+        if let Err(reason) = self.restart_gateway_owner(&owner, force).await {
+            let has_cached = self.cached.read().await.is_some();
+            let mut status = self.boot_status.write().await;
+            status.state = if has_cached { "ready" } else { "error" }.to_string();
+            status.detail = if has_cached {
+                None
+            } else {
+                Some(reason.clone())
+            };
+            status.stale_restart_required = true;
+            status.stale_restart_detail = Some(reason);
+            return Ok(status.clone());
+        }
+        self.invalidate().await;
+        self.restarted_stale_instances.lock().await.clear();
+        {
+            let mut status = self.boot_status.write().await;
+            status.stale_restart_required = false;
+            status.stale_restart_detail = None;
+        }
+        let _ = self.ensure_with_boot_retries().await;
+        Ok(self.boot_status().await)
     }
 
     pub async fn refresh(&self) -> Result<GatewayEndpoint, String> {
@@ -291,9 +409,9 @@ impl GatewayClient {
         *guard = None;
     }
 
-    async fn discover_gateway(&self) -> Result<GatewayEndpoint, String> {
+    async fn run_ensure_verdict(&self) -> Result<(GatewayEndpoint, Option<String>, bool), String> {
         #[cfg(test)]
-        if let Some(hook) = &self.discover_hook {
+        if let Some(hook) = &self.verdict_hook {
             return (hook)().await;
         }
         let bin = self.resolve_hermes_binary();
@@ -319,7 +437,117 @@ impl GatewayClient {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        parse_gateway_ensure_output(output.status.code().unwrap_or(7), &stdout, &stderr)
+        parse_gateway_ensure_verdict(output.status.code().unwrap_or(7), &stdout, &stderr)
+    }
+
+    async fn run_restart_command(
+        &self,
+        owner_profile: &str,
+        detach: bool,
+        force: bool,
+    ) -> Result<(i32, String, String), String> {
+        let bin = self.resolve_hermes_binary();
+        let mut cmd = Command::new(&bin);
+        let mut args = vec!["--profile", owner_profile, "gateway", "restart"];
+        if detach {
+            args.push("--detach");
+        }
+        if force {
+            args.push("--yes");
+        }
+        cmd.args(&args);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+        #[cfg(unix)]
+        if let Some(augmented) = augmented_unix_path(
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        ) {
+            cmd.env("PATH", augmented);
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let output = tokio::time::timeout(Duration::from_secs(90), cmd.output())
+            .await
+            .map_err(|_| "hermes gateway restart timed out".to_string())?
+            .map_err(|e| format!("failed to run {}: {}", bin, e))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        Ok((output.status.code().unwrap_or(1), stdout, stderr))
+    }
+
+    async fn restart_gateway_owner(
+        &self,
+        owner_profile: &str,
+        force: bool,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(hook) = &self.restart_hook {
+            return (hook)(owner_profile.to_string(), force).await;
+        }
+        let (code, stdout, stderr) = self.run_restart_command(owner_profile, true, force).await?;
+        let (final_code, final_stdout, final_stderr) =
+            if code == 2 && stderr.contains("unrecognized arguments") && stderr.contains("--detach")
+            {
+                self.run_restart_command(owner_profile, false, force).await?
+            } else {
+                (code, stdout, stderr)
+            };
+        if final_code == 0 {
+            Ok(())
+        } else {
+            Err(format_restart_failure(
+                final_code,
+                &final_stdout,
+                &final_stderr,
+            ))
+        }
+    }
+
+    async fn discover_gateway(&self) -> Result<GatewayEndpoint, String> {
+        let (endpoint, client_code_sha, is_restart_wait) = self.run_ensure_verdict().await?;
+        if is_restart_wait
+            || !is_stale_gateway_code(client_code_sha.as_deref(), endpoint.code_sha.as_deref())
+        {
+            let mut status = self.boot_status.write().await;
+            status.stale_restart_required = false;
+            status.stale_restart_detail = None;
+            return Ok(endpoint);
+        }
+
+        let should_restart = {
+            let mut seen = self.restarted_stale_instances.lock().await;
+            seen.insert(endpoint.instance_id.clone())
+        };
+        if !should_restart {
+            return Ok(endpoint);
+        }
+
+        {
+            let mut status = self.boot_status.write().await;
+            status.state = "starting".to_string();
+            status.detail = Some("Restarting updated Hermes backend…".to_string());
+        }
+        let owner = gateway_owner_profile(&endpoint);
+        if let Err(reason) = self.restart_gateway_owner(&owner, false).await {
+            let mut status = self.boot_status.write().await;
+            status.stale_restart_required = true;
+            status.stale_restart_detail = Some(reason);
+            return Ok(endpoint);
+        }
+
+        let (re_endpoint, re_client_sha, re_restart_wait) = self.run_ensure_verdict().await?;
+        if re_restart_wait
+            || !is_stale_gateway_code(re_client_sha.as_deref(), re_endpoint.code_sha.as_deref())
+        {
+            let mut status = self.boot_status.write().await;
+            status.stale_restart_required = false;
+            status.stale_restart_detail = None;
+        }
+        Ok(re_endpoint)
     }
 
     fn resolve_hermes_binary(&self) -> String {
@@ -483,11 +711,70 @@ fn is_retryable_control_error(err: &str) -> bool {
         || lower.contains("timed out")
 }
 
-pub fn parse_gateway_ensure_output(
+fn format_restart_failure(exit_code: i32, stdout: &str, stderr: &str) -> String {
+    let source = if !stderr.trim().is_empty() {
+        stderr
+    } else {
+        stdout
+    };
+    let lines: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(2)
+        .collect();
+    if lines.is_empty() {
+        return format!("Hermes backend restart exited with code {}", exit_code);
+    }
+    let joined = lines.join(" ");
+    if joined.chars().count() > 280 {
+        joined.chars().take(280).collect()
+    } else {
+        joined
+    }
+}
+
+pub fn is_stale_gateway_code(
+    client_code_sha: Option<&str>,
+    endpoint_code_sha: Option<&str>,
+) -> bool {
+    let client = client_code_sha.map(str::trim).filter(|s| !s.is_empty());
+    let endpoint = endpoint_code_sha.map(str::trim).filter(|s| !s.is_empty());
+    match (client, endpoint) {
+        (Some(c), Some(e)) => !c.eq_ignore_ascii_case(e),
+        _ => false,
+    }
+}
+
+pub fn gateway_owner_profile(endpoint: &GatewayEndpoint) -> String {
+    let home = endpoint
+        .control_home
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&endpoint.profile_id);
+    let path = Path::new(home);
+    let parent_is_profiles = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("profiles"))
+        .unwrap_or(false);
+    if parent_is_profiles {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("default")
+            .to_string()
+    } else {
+        "default".to_string()
+    }
+}
+
+fn parse_gateway_ensure_verdict(
     exit_code: i32,
     stdout: &str,
     stderr: &str,
-) -> Result<GatewayEndpoint, String> {
+) -> Result<(GatewayEndpoint, Option<String>, bool), String> {
     let payload: GatewayEnsureResponse = serde_json::from_str(stdout.trim()).map_err(|_| {
         let reason = stderr
             .lines()
@@ -528,7 +815,15 @@ pub fn parse_gateway_ensure_output(
         .endpoint
         .ok_or_else(|| "gateway ensure response missing endpoint".to_string())?;
     validate_local_endpoint(&endpoint)?;
-    Ok(endpoint)
+    Ok((endpoint, payload.client_code_sha, is_restart_wait))
+}
+
+pub fn parse_gateway_ensure_output(
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<GatewayEndpoint, String> {
+    parse_gateway_ensure_verdict(exit_code, stdout, stderr).map(|(ep, _, _)| ep)
 }
 
 pub fn validate_local_endpoint(endpoint: &GatewayEndpoint) -> Result<(), String> {
@@ -829,6 +1124,7 @@ mod tests {
             control_home: None,
             runtime_protocol: 1,
             capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
         };
         assert_eq!(route_profile_id(&ep, None).unwrap(), ep.profile_id);
         assert_eq!(route_profile_id(&ep, Some("default")).unwrap(), ep.profile_id);
@@ -884,6 +1180,7 @@ mod tests {
                     control_home: None,
                     runtime_protocol: 1,
                     capabilities: vec!["session-authority-v1".to_string()],
+                    code_sha: None,
                 })
             })
         })));
@@ -937,6 +1234,7 @@ mod tests {
                     control_home: None,
                     runtime_protocol: 1,
                     capabilities: vec!["session-authority-v1".to_string()],
+                    code_sha: None,
                 })
             })
         }));
@@ -987,5 +1285,235 @@ mod tests {
         assert!(!is_hermes_binary_candidate(&dir));
         assert!(!is_hermes_binary_candidate(&dir.join("missing")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_is_stale_gateway_code() {
+        assert!(!is_stale_gateway_code(Some("abc123"), Some("ABC123")));
+        assert!(!is_stale_gateway_code(None, Some("abc123")));
+        assert!(!is_stale_gateway_code(Some("abc123"), None));
+        assert!(!is_stale_gateway_code(Some(""), Some("abc123")));
+        assert!(is_stale_gateway_code(Some("a6a70598"), Some("364f6582")));
+    }
+
+    #[test]
+    fn test_gateway_owner_profile() {
+        let root_ep = GatewayEndpoint {
+            api_origin: "http://127.0.0.1:64692".to_string(),
+            instance_id: "inst-root".to_string(),
+            profile_id: r"C:\Users\Example\Hermes".to_string(),
+            control_home: None,
+            runtime_protocol: 1,
+            capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
+        };
+        assert_eq!(gateway_owner_profile(&root_ep), "default");
+
+        let secondary_ep = GatewayEndpoint {
+            profile_id: r"C:\Users\Example\Hermes\profiles\scout".to_string(),
+            ..root_ep.clone()
+        };
+        assert_eq!(gateway_owner_profile(&secondary_ep), "scout");
+
+        let controlled_ep = GatewayEndpoint {
+            profile_id: r"C:\Users\Example\Hermes\profiles\scout".to_string(),
+            control_home: Some(r"C:\Users\Example\Hermes".to_string()),
+            ..root_ep
+        };
+        assert_eq!(gateway_owner_profile(&controlled_ep), "default");
+    }
+
+    #[tokio::test]
+    async fn test_stale_code_sha_restarts_once_and_re_ensures() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ensure_calls = Arc::new(AtomicUsize::new(0));
+        let restart_profiles = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+
+        let ec = ensure_calls.clone();
+        let verdict_hook: VerdictHook = Arc::new(move || {
+            let counter = ec.clone();
+            Box::pin(async move {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    Ok((
+                        GatewayEndpoint {
+                            api_origin: "http://127.0.0.1:64692".to_string(),
+                            instance_id: "stale-inst-1".to_string(),
+                            profile_id: r"C:\Users\Example\Hermes".to_string(),
+                            control_home: None,
+                            runtime_protocol: 1,
+                            capabilities: vec!["session-authority-v1".to_string()],
+                            code_sha: Some("old-sha".to_string()),
+                        },
+                        Some("new-sha".to_string()),
+                        false,
+                    ))
+                } else {
+                    Ok((
+                        GatewayEndpoint {
+                            api_origin: "http://127.0.0.1:64693".to_string(),
+                            instance_id: "fresh-inst-2".to_string(),
+                            profile_id: r"C:\Users\Example\Hermes".to_string(),
+                            control_home: None,
+                            runtime_protocol: 1,
+                            capabilities: vec!["session-authority-v1".to_string()],
+                            code_sha: Some("new-sha".to_string()),
+                        },
+                        Some("new-sha".to_string()),
+                        false,
+                    ))
+                }
+            })
+        });
+
+        let rp = restart_profiles.clone();
+        let restart_hook: RestartHook = Arc::new(move |owner, force| {
+            assert!(!force);
+            let list = rp.clone();
+            Box::pin(async move {
+                list.lock().await.push(owner);
+                Ok(())
+            })
+        });
+
+        let client = GatewayClient::with_verdict_hooks(verdict_hook, Some(restart_hook));
+        let ep = client
+            .ensure_with_boot_retries()
+            .await
+            .expect("should restart and attach fresh gateway");
+        assert_eq!(ep.instance_id, "fresh-inst-2");
+        assert_eq!(ep.code_sha.as_deref(), Some("new-sha"));
+        assert_eq!(ensure_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(restart_profiles.lock().await.as_slice(), &["default"]);
+        let ok_status = client.boot_status().await;
+        assert!(!ok_status.stale_restart_required);
+        assert!(ok_status.stale_restart_detail.is_none());
+
+        let persist_restarts = Arc::new(AtomicUsize::new(0));
+        let persist_ensures = Arc::new(AtomicUsize::new(0));
+        let pe = persist_ensures.clone();
+        let persist_verdict: VerdictHook = Arc::new(move || {
+            let counter = pe.clone();
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok((
+                    GatewayEndpoint {
+                        api_origin: "http://127.0.0.1:64692".to_string(),
+                        instance_id: "stuck-stale-inst".to_string(),
+                        profile_id: r"C:\Users\Example\Hermes".to_string(),
+                        control_home: None,
+                        runtime_protocol: 1,
+                        capabilities: vec!["session-authority-v1".to_string()],
+                        code_sha: Some("old-sha".to_string()),
+                    },
+                    Some("new-sha".to_string()),
+                    false,
+                ))
+            })
+        });
+        let pr = persist_restarts.clone();
+        let persist_restart: RestartHook = Arc::new(move |_, _| {
+            let counter = pr.clone();
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        });
+
+        let stuck_client =
+            GatewayClient::with_verdict_hooks(persist_verdict, Some(persist_restart));
+        let _ = stuck_client.refresh().await.expect("first refresh");
+        let _ = stuck_client.refresh().await.expect("second refresh");
+        assert_eq!(persist_restarts.load(Ordering::SeqCst), 1);
+        assert_eq!(persist_ensures.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn test_refused_stale_restart_surfaces_and_force_clears() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let replaced = Arc::new(AtomicBool::new(false));
+        let restart_forces = Arc::new(tokio::sync::Mutex::new(Vec::<bool>::new()));
+        let ensure_calls = Arc::new(AtomicUsize::new(0));
+
+        let rep = replaced.clone();
+        let ec = ensure_calls.clone();
+        let verdict_hook: VerdictHook = Arc::new(move || {
+            let is_replaced = rep.load(Ordering::SeqCst);
+            let counter = ec.clone();
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                if !is_replaced {
+                    Ok((
+                        GatewayEndpoint {
+                            api_origin: "http://127.0.0.1:64692".to_string(),
+                            instance_id: "stale-live-turn".to_string(),
+                            profile_id: r"C:\Users\Example\Hermes".to_string(),
+                            control_home: None,
+                            runtime_protocol: 1,
+                            capabilities: vec!["session-authority-v1".to_string()],
+                            code_sha: Some("old-sha".to_string()),
+                        },
+                        Some("new-sha".to_string()),
+                        false,
+                    ))
+                } else {
+                    Ok((
+                        GatewayEndpoint {
+                            api_origin: "http://127.0.0.1:64693".to_string(),
+                            instance_id: "fresh-after-force".to_string(),
+                            profile_id: r"C:\Users\Example\Hermes".to_string(),
+                            control_home: None,
+                            runtime_protocol: 1,
+                            capabilities: vec!["session-authority-v1".to_string()],
+                            code_sha: Some("new-sha".to_string()),
+                        },
+                        Some("new-sha".to_string()),
+                        false,
+                    ))
+                }
+            })
+        });
+
+        let rep2 = replaced.clone();
+        let rf = restart_forces.clone();
+        let restart_hook: RestartHook = Arc::new(move |owner, force| {
+            assert_eq!(owner, "default");
+            let forces = rf.clone();
+            let rep_flag = rep2.clone();
+            Box::pin(async move {
+                forces.lock().await.push(force);
+                if !force {
+                    return Err("Refusing to restart: 1 live session would be interrupted.".to_string());
+                }
+                rep_flag.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        });
+
+        let client = GatewayClient::with_verdict_hooks(verdict_hook, Some(restart_hook));
+        let ep = client
+            .ensure_with_boot_retries()
+            .await
+            .expect("should still attach safely to live stale gateway");
+        assert_eq!(ep.instance_id, "stale-live-turn");
+        let after_boot = client.boot_status().await;
+        assert_eq!(after_boot.state, "ready");
+        assert!(after_boot.stale_restart_required);
+        assert!(after_boot
+            .stale_restart_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("1 live session"));
+
+        let after_force = client
+            .restart_owner(true)
+            .await
+            .expect("force restart should succeed");
+        assert_eq!(after_force.state, "ready");
+        assert!(!after_force.stale_restart_required);
+        assert!(after_force.stale_restart_detail.is_none());
+        assert_eq!(restart_forces.lock().await.as_slice(), &[false, true]);
     }
 }

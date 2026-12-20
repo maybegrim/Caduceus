@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,16 +6,29 @@ import {
   $caduceusAppUpdate,
   $caduceusBackendUpdate,
   $caduceusBackendUpdateDismissedKey,
+  $caduceusGatewayRestart,
+  $caduceusStaleRestartDismissed,
   $caduceusUpdateDismissedVersion,
   $caduceusUpdateInstallAttempted,
   DEFAULT_CADUCEUS_APP_UPDATE,
   DEFAULT_CADUCEUS_BACKEND_UPDATE,
+  DEFAULT_CADUCEUS_GATEWAY_RESTART,
   resetDismissedCaduceusBackendUpdatePopup,
-  resetDismissedCaduceusUpdatePopup
+  resetDismissedCaduceusUpdatePopup,
+  restartCaduceusGateway
 } from '@/store/caduceus-app-updates'
 import { $backendUpdateApply, $backendUpdateStatus, openUpdateOverlayFor } from '@/store/updates'
 
 import { CaduceusUpdatePopup } from './caduceus-update-popup'
+
+vi.mock('@/store/caduceus-app-updates', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/store/caduceus-app-updates')>()
+
+  return {
+    ...actual,
+    restartCaduceusGateway: vi.fn().mockResolvedValue(null)
+  }
+})
 
 vi.mock('@/store/updates', async () => {
   const { atom } = await import('nanostores')
@@ -50,6 +63,8 @@ describe('CaduceusUpdatePopup', () => {
     resetDismissedCaduceusBackendUpdatePopup()
     $caduceusAppUpdate.set({ ...DEFAULT_CADUCEUS_APP_UPDATE })
     $caduceusBackendUpdate.set({ ...DEFAULT_CADUCEUS_BACKEND_UPDATE })
+    $caduceusGatewayRestart.set({ ...DEFAULT_CADUCEUS_GATEWAY_RESTART })
+    $caduceusStaleRestartDismissed.set(false)
     $caduceusUpdateInstallAttempted.set(false)
     $backendUpdateStatus.set(null)
     $backendUpdateApply.set({
@@ -160,5 +175,43 @@ describe('CaduceusUpdatePopup', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss backend update notification' }))
     expect(screen.queryByText('Hermes Backend v1.0.8')).toBeNull()
+  })
+
+  it('renders stale restart notice, suppresses duplicate release prompt, and handles safe/force restart and dismiss', () => {
+    $caduceusBackendUpdate.set({
+      ...DEFAULT_CADUCEUS_BACKEND_UPDATE,
+      currentVersion: '1.0.7',
+      latestVersion: '1.0.8',
+      state: 'available'
+    })
+    $caduceusGatewayRestart.set({
+      ...DEFAULT_CADUCEUS_GATEWAY_RESTART,
+      staleRestartDetail: '1 live session would be interrupted.',
+      staleRestartRequired: true
+    })
+    mountPopup()
+
+    expect(screen.getByText('Hermes Backend Restart Needed')).toBeTruthy()
+    expect(screen.getByText('1 live session would be interrupted.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Download Update/i })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Restart Backend/i }))
+    expect(restartCaduceusGateway).toHaveBeenCalledWith(false)
+
+    act(() => {
+      $caduceusGatewayRestart.set({
+        ...DEFAULT_CADUCEUS_GATEWAY_RESTART,
+        forceSuggested: true,
+        staleRestartDetail: '1 live session would be interrupted.',
+        staleRestartRequired: true
+      })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Force Restart/i }))
+    expect(restartCaduceusGateway).toHaveBeenCalledWith(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss backend restart notification' }))
+    expect($caduceusStaleRestartDismissed.get()).toBe(true)
+    expect(screen.queryByText('Hermes Backend Restart Needed')).toBeNull()
   })
 })

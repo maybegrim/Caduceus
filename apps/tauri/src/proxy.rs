@@ -127,6 +127,7 @@ fn build_proxy_router(state: Arc<ProxyState>) -> Router {
         .route("/__hermesbot/reveal-logs", post(handle_reveal_logs))
         .route("/__hermesbot/gateway/status", get(handle_gateway_status))
         .route("/__hermesbot/gateway/ensure", post(handle_gateway_ensure))
+        .route("/__hermesbot/gateway/restart", post(handle_gateway_restart))
         .route("/__hermesbot/app/update/status", get(handle_app_update_status))
         .route("/__hermesbot/app/update/check", post(handle_app_update_check))
         .route(
@@ -220,6 +221,44 @@ async fn handle_gateway_ensure(State(state): State<Arc<ProxyState>>) -> Response
         });
     }
     json_ok(serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GatewayRestartBody {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn handle_gateway_restart(
+    State(state): State<Arc<ProxyState>>,
+    body: Body,
+) -> Response {
+    let raw = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+    };
+    let force = if raw.is_empty() {
+        false
+    } else {
+        serde_json::from_slice::<GatewayRestartBody>(&raw)
+            .map(|b| b.force)
+            .unwrap_or(false)
+    };
+    match state.config.gateway.restart_owner(force).await {
+        Ok(status) => {
+            if status.state == "ready" && !status.stale_restart_required {
+                if let Some(updater) = state.config.backend_updater.clone() {
+                    let gateway = state.config.gateway.clone();
+                    let http_client = state.http_client.clone();
+                    tokio::spawn(async move {
+                        let _ = updater.check(&gateway, &http_client).await;
+                    });
+                }
+            }
+            json_ok(serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({})))
+        }
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, &e),
+    }
 }
 
 async fn handle_backend_update_status(State(state): State<Arc<ProxyState>>) -> Response {
@@ -2511,6 +2550,7 @@ mod tests {
             control_home: None,
             runtime_protocol: 1,
             capabilities: vec!["session-authority-v1".to_string()],
+            code_sha: None,
         };
         let state = Arc::new(ProxyState {
             config: ProxyConfig {
@@ -2548,6 +2588,8 @@ mod tests {
             serde_json::from_str(&gw_status_resp.text().await.unwrap()).unwrap();
         assert_eq!(gw_status["state"], "ready");
         assert_eq!(gw_status["attempt"], 1);
+        assert_eq!(gw_status["staleRestartRequired"], false);
+        assert!(gw_status["staleRestartDetail"].is_null());
 
         let gw_ensure_resp = client
             .post(format!("{}/__hermesbot/gateway/ensure", base))
@@ -2572,6 +2614,65 @@ mod tests {
             backend_status["releaseUrl"],
             "https://github.com/NousResearch/hermes-agent/releases"
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_gateway_restart_route_accepts_optional_force_body() {
+        let state = Arc::new(ProxyState {
+            config: ProxyConfig {
+                gateway: Arc::new(GatewayClient::with_restart_hook_for_test(Arc::new(
+                    |owner, force| {
+                        Box::pin(async move {
+                            if owner != "default" {
+                                return Err("unexpected owner".to_string());
+                            }
+                            if !force {
+                                return Err("live session would be interrupted".to_string());
+                            }
+                            Ok(())
+                        })
+                    },
+                ))),
+                dev_url: None,
+                static_dir: None,
+                session_token: "sess-token-restart".to_string(),
+                app_handle: None,
+                updater: None,
+                backend_updater: None,
+            },
+            http_client: reqwest::Client::new(),
+            profiles_cache: Arc::new(RwLock::new(None)),
+            local_file_ticket: uuid::Uuid::new_v4().to_string(),
+            hermes_home_override: None,
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let app = build_proxy_router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{}", port);
+
+        let resp = client
+            .post(format!("{}/__hermesbot/gateway/restart", base))
+            .header("content-type", "application/json")
+            .body(r#"{"force":false}"#)
+            .send()
+            .await
+            .expect("restart route");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let json: serde_json::Value =
+            serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+        assert_eq!(json["staleRestartRequired"], true);
+        assert!(json["staleRestartDetail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("live session"));
 
         server.abort();
     }

@@ -11,12 +11,16 @@ import {
   $caduceusAppUpdate,
   $caduceusBackendUpdate,
   $caduceusBackendUpdateDismissedKey,
+  $caduceusGatewayRestart,
+  $caduceusStaleRestartDismissed,
   $caduceusUpdateDismissedVersion,
   $caduceusUpdateInstallAttempted,
   dismissCaduceusBackendUpdatePopup,
+  dismissCaduceusStaleRestartPopup,
   dismissCaduceusUpdatePopup,
   installCaduceusAppUpdate,
-  resolveBackendPopupUpdate
+  resolveBackendPopupUpdate,
+  restartCaduceusGateway
 } from '@/store/caduceus-app-updates'
 import { $backendUpdateApply, $backendUpdateStatus, openUpdateOverlayFor } from '@/store/updates'
 
@@ -37,6 +41,8 @@ export function CaduceusUpdatePopup(): ReactElement | null {
   const backendApply = useStore($backendUpdateApply)
   const backendReleaseStatus = useStore($caduceusBackendUpdate)
   const dismissedBackendKey = useStore($caduceusBackendUpdateDismissedKey)
+  const gatewayRestart = useStore($caduceusGatewayRestart)
+  const staleRestartDismissed = useStore($caduceusStaleRestartDismissed)
 
   const isDownloading = update.state === 'downloading'
   const isInstalling = update.state === 'installing'
@@ -47,12 +53,18 @@ export function CaduceusUpdatePopup(): ReactElement | null {
   const isInstallError = update.state === 'error' && installAttempted
   const showFrontend = isAvailable || isDownloading || isInstalling || isInstallError
 
+  const showStaleRestart = Boolean(
+    (gatewayRestart.staleRestartRequired || gatewayRestart.restarting) && !staleRestartDismissed
+  )
   const resolvedBackend = resolveBackendPopupUpdate(backendNativeStatus, backendReleaseStatus)
   const showBackend = Boolean(
-    resolvedBackend && !backendApply.applying && resolvedBackend.key !== dismissedBackendKey
+    resolvedBackend &&
+      !backendApply.applying &&
+      resolvedBackend.key !== dismissedBackendKey &&
+      !showStaleRestart
   )
 
-  if (!showFrontend && !showBackend) {
+  if (!showFrontend && !showBackend && !showStaleRestart) {
     return null
   }
 
@@ -251,6 +263,92 @@ export function CaduceusUpdatePopup(): ReactElement | null {
             >
               Details
             </Button>
+          </div>
+        </div>
+      )}
+
+      {showStaleRestart && (
+        <div
+          className={cn(
+            'space-y-2.5',
+            (showFrontend || showBackend) && 'mt-2.5 border-t border-(--portal-stroke-hairline) pt-2.5'
+          )}
+          data-slot="caduceus-stale-restart-section"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertTriangle className="size-3.5 shrink-0 text-amber-400" />
+              <span className="truncate text-xs font-semibold text-(--portal-text-primary)">
+                Hermes Backend Restart Needed
+              </span>
+            </div>
+            <button
+              aria-label="Dismiss backend restart notification"
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-[var(--portal-radius-control,6px)] text-(--portal-text-tertiary) transition-colors hover:bg-(--portal-surface-control-hover) hover:text-(--portal-text-primary) disabled:opacity-40"
+              disabled={gatewayRestart.restarting}
+              onClick={() => dismissCaduceusStaleRestartPopup()}
+              type="button"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+
+          <div className="space-y-0.5">
+            <p className="text-xs text-(--portal-text-secondary)">
+              Hermes updated on disk, but a live session blocked automatic restart.
+            </p>
+            {gatewayRestart.staleRestartDetail && (
+              <p className="line-clamp-2 text-[11px] text-(--portal-text-tertiary)">
+                {gatewayRestart.staleRestartDetail}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 pt-0.5">
+            {gatewayRestart.restarting ? (
+              <Button className="flex-1" disabled size="sm">
+                <RefreshCw className="size-3 animate-spin" />
+                Restarting…
+              </Button>
+            ) : gatewayRestart.forceSuggested ? (
+              <>
+                <Button
+                  className="flex-1"
+                  onClick={() => void restartCaduceusGateway(true)}
+                  size="sm"
+                  variant="destructive"
+                >
+                  <RefreshCw className="size-3" />
+                  Force Restart
+                </Button>
+                <Button
+                  onClick={() => void restartCaduceusGateway(false)}
+                  size="sm"
+                  variant="ghost"
+                >
+                  Try Again
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  className="flex-1"
+                  onClick={() => void restartCaduceusGateway(false)}
+                  size="sm"
+                >
+                  <RefreshCw className="size-3" />
+                  Restart Backend
+                </Button>
+                <Button
+                  onClick={() => void restartCaduceusGateway(true)}
+                  size="sm"
+                  title="Interrupt active session and restart"
+                  variant="ghost"
+                >
+                  Force
+                </Button>
+              </>
+            )}
           </div>
         </div>
       )}

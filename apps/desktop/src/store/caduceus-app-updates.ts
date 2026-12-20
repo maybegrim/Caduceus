@@ -35,6 +35,16 @@ export interface CaduceusBackendUpdateStatus {
   error: string | null
 }
 
+export interface CaduceusGatewayRestartState {
+  state: 'idle' | 'starting' | 'ready' | 'error'
+  attempt: number
+  detail: string | null
+  staleRestartRequired: boolean
+  staleRestartDetail: string | null
+  restarting: boolean
+  forceSuggested: boolean
+}
+
 export interface ResolvedBackendPopupUpdate {
   key: string
   currentVersion: string | null
@@ -74,6 +84,16 @@ export const DEFAULT_CADUCEUS_BACKEND_UPDATE: CaduceusBackendUpdateStatus = {
   error: null
 }
 
+export const DEFAULT_CADUCEUS_GATEWAY_RESTART: CaduceusGatewayRestartState = {
+  attempt: 0,
+  detail: null,
+  forceSuggested: false,
+  restarting: false,
+  staleRestartDetail: null,
+  staleRestartRequired: false,
+  state: 'idle'
+}
+
 function readStoredString(key: string): string | null {
   if (typeof window === 'undefined') {
     return null
@@ -95,6 +115,12 @@ export const $caduceusBackendUpdate = atom<CaduceusBackendUpdateStatus>(DEFAULT_
 export const $caduceusBackendUpdateDismissedKey = atom<string | null>(
   readStoredString(CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY)
 )
+export const $caduceusGatewayRestart = atom<CaduceusGatewayRestartState>(DEFAULT_CADUCEUS_GATEWAY_RESTART)
+export const $caduceusStaleRestartDismissed = atom<boolean>(false)
+
+export function dismissCaduceusStaleRestartPopup(): void {
+  $caduceusStaleRestartDismissed.set(true)
+}
 
 export function dismissCaduceusUpdatePopup(version: string): void {
   const trimmed = version.trim()
@@ -440,6 +466,118 @@ export async function checkCaduceusBackendUpdate(): Promise<CaduceusBackendUpdat
   }
 }
 
+function normalizeGatewayRestartState(
+  raw: Partial<CaduceusGatewayRestartState> | null | undefined,
+  options: { restarting: boolean; forceSuggested: boolean }
+): CaduceusGatewayRestartState {
+  const prev = $caduceusGatewayRestart.get()
+  const state =
+    raw?.state === 'idle' || raw?.state === 'starting' || raw?.state === 'ready' || raw?.state === 'error'
+      ? raw.state
+      : prev.state
+  const staleRestartRequired = Boolean(raw?.staleRestartRequired)
+
+  return {
+    attempt: typeof raw?.attempt === 'number' && Number.isFinite(raw.attempt) ? raw.attempt : prev.attempt,
+    detail: typeof raw?.detail === 'string' ? raw.detail : null,
+    forceSuggested: staleRestartRequired ? options.forceSuggested : false,
+    restarting: options.restarting,
+    staleRestartDetail: typeof raw?.staleRestartDetail === 'string' ? raw.staleRestartDetail : null,
+    staleRestartRequired,
+    state
+  }
+}
+
+export async function refreshCaduceusGatewayRestartStatus(): Promise<CaduceusGatewayRestartState | null> {
+  if (!isCaduceusDesktopHost()) {
+    return null
+  }
+
+  try {
+    const response = await fetch('/__hermesbot/gateway/status', {
+      cache: 'no-store',
+      method: 'GET'
+    })
+
+    if (!response.ok) {
+      return null
+    }
+
+    const data = (await response.json()) as Partial<CaduceusGatewayRestartState>
+    const prev = $caduceusGatewayRestart.get()
+    const next = normalizeGatewayRestartState(data, {
+      forceSuggested: prev.forceSuggested,
+      restarting: false
+    })
+    $caduceusGatewayRestart.set(next)
+
+    return next
+  } catch {
+    return null
+  }
+}
+
+export async function restartCaduceusGateway(force = false): Promise<CaduceusGatewayRestartState | null> {
+  if (!isCaduceusDesktopHost()) {
+    return null
+  }
+
+  $caduceusStaleRestartDismissed.set(false)
+  $caduceusGatewayRestart.set({
+    ...$caduceusGatewayRestart.get(),
+    restarting: true
+  })
+
+  try {
+    const response = await fetch('/__hermesbot/gateway/restart', {
+      body: JSON.stringify({ force }),
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      method: 'POST'
+    })
+
+    if (!response.ok) {
+      const next: CaduceusGatewayRestartState = {
+        ...$caduceusGatewayRestart.get(),
+        detail: `Gateway restart failed (${response.status})`,
+        forceSuggested: !force ? true : $caduceusGatewayRestart.get().forceSuggested,
+        restarting: false
+      }
+      $caduceusGatewayRestart.set(next)
+
+      return next
+    }
+
+    const data = (await response.json()) as Partial<CaduceusGatewayRestartState>
+    const stillStale = Boolean(data.staleRestartRequired)
+    const next = normalizeGatewayRestartState(data, {
+      forceSuggested: stillStale && !force ? true : stillStale && $caduceusGatewayRestart.get().forceSuggested,
+      restarting: false
+    })
+    $caduceusGatewayRestart.set(next)
+
+    if (!next.staleRestartRequired && next.state === 'ready') {
+      void refreshCaduceusBackendUpdateStatus()
+      try {
+        window.location.reload()
+      } catch {
+      }
+    }
+
+    return next
+  } catch (error) {
+    const next: CaduceusGatewayRestartState = {
+      ...$caduceusGatewayRestart.get(),
+      detail: error instanceof Error ? error.message : 'Unable to restart Hermes backend.',
+      forceSuggested: !force ? true : $caduceusGatewayRestart.get().forceSuggested,
+      restarting: false
+    }
+    $caduceusGatewayRestart.set(next)
+
+    return next
+  }
+}
+
 if (typeof window !== 'undefined' && isCaduceusDesktopHost()) {
   for (const delay of BOOT_POLL_DELAYS_MS) {
     window.setTimeout(() => {
@@ -454,6 +592,8 @@ if (typeof window !== 'undefined' && isCaduceusDesktopHost()) {
       if (backendState === 'idle' || backendState === 'checking' || backendState === 'error') {
         void refreshCaduceusBackendUpdateStatus()
       }
+
+      void refreshCaduceusGatewayRestartStatus()
     }, delay)
   }
 

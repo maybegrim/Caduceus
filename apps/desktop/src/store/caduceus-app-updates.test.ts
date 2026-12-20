@@ -6,14 +6,20 @@ import type { DesktopUpdateStatus } from '@/global'
 import {
   $caduceusBackendUpdate,
   $caduceusBackendUpdateDismissedKey,
+  $caduceusGatewayRestart,
+  $caduceusStaleRestartDismissed,
   CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY,
   checkCaduceusBackendUpdate,
   DEFAULT_CADUCEUS_APP_UPDATE,
   DEFAULT_CADUCEUS_BACKEND_UPDATE,
+  DEFAULT_CADUCEUS_GATEWAY_RESTART,
   dismissCaduceusBackendUpdatePopup,
+  dismissCaduceusStaleRestartPopup,
   refreshCaduceusBackendUpdateStatus,
+  refreshCaduceusGatewayRestartStatus,
   resetDismissedCaduceusBackendUpdatePopup,
-  resolveBackendPopupUpdate
+  resolveBackendPopupUpdate,
+  restartCaduceusGateway
 } from './caduceus-app-updates'
 
 const hostWindow = window as unknown as { __HERMESBOT_FRAMELESS__?: boolean }
@@ -30,6 +36,8 @@ beforeEach(() => {
   window.localStorage.clear()
   $caduceusBackendUpdate.set(DEFAULT_CADUCEUS_BACKEND_UPDATE)
   $caduceusBackendUpdateDismissedKey.set(null)
+  $caduceusGatewayRestart.set(DEFAULT_CADUCEUS_GATEWAY_RESTART)
+  $caduceusStaleRestartDismissed.set(false)
 })
 
 afterEach(() => {
@@ -158,5 +166,82 @@ describe('resolveBackendPopupUpdate', () => {
     }
 
     expect(resolveBackendPopupUpdate(nativeStatus, releaseStatus)).toBeNull()
+  })
+})
+
+describe('caduceus stale gateway restart', () => {
+  it('refreshes stale restart status and tracks dismissal', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({
+        attempt: 1,
+        detail: null,
+        staleRestartDetail: '1 live session would be interrupted',
+        staleRestartRequired: true,
+        state: 'ready'
+      })
+    )
+
+    const result = await refreshCaduceusGatewayRestartStatus()
+
+    expect(result?.staleRestartRequired).toBe(true)
+    expect(result?.staleRestartDetail).toBe('1 live session would be interrupted')
+    expect($caduceusGatewayRestart.get().staleRestartRequired).toBe(true)
+
+    dismissCaduceusStaleRestartPopup()
+    expect($caduceusStaleRestartDismissed.get()).toBe(true)
+  })
+
+  it('sets forceSuggested when safe restart is refused and clears state on force restart', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          attempt: 1,
+          detail: null,
+          staleRestartDetail: '1 live session would be interrupted',
+          staleRestartRequired: true,
+          state: 'ready'
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          attempt: 1,
+          detail: null,
+          staleRestartDetail: null,
+          staleRestartRequired: false,
+          state: 'ready'
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentVersion: '1.0.8',
+          error: null,
+          latestVersion: '1.0.8',
+          notes: null,
+          pubDate: null,
+          releaseUrl: 'https://github.com/NousResearch/hermes-agent/releases',
+          state: 'up-to-date'
+        })
+      )
+
+    const safeAttempt = await restartCaduceusGateway(false)
+    expect(safeAttempt?.staleRestartRequired).toBe(true)
+    expect(safeAttempt?.forceSuggested).toBe(true)
+    expect(safeAttempt?.restarting).toBe(false)
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      '/__hermesbot/gateway/restart',
+      expect.objectContaining({ body: JSON.stringify({ force: false }), method: 'POST' })
+    )
+
+    const forcedAttempt = await restartCaduceusGateway(true)
+    expect(forcedAttempt?.staleRestartRequired).toBe(false)
+    expect(forcedAttempt?.forceSuggested).toBe(false)
+    expect(forcedAttempt?.restarting).toBe(false)
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      '/__hermesbot/gateway/restart',
+      expect.objectContaining({ body: JSON.stringify({ force: true }), method: 'POST' })
+    )
   })
 })
