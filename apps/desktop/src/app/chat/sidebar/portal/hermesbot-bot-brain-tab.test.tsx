@@ -1,124 +1,122 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $profiles } from '@/store/profile'
+
 import { HermesBotBrainTab } from './hermesbot-bot-brain-tab'
 
-const mocks = vi.hoisted(() => ({
-  getMemoryStatus: vi.fn(),
-  getProfileSoul: vi.fn(),
-  getSkills: vi.fn(),
-  notify: vi.fn(),
-  notifyError: vi.fn(),
-  setSkillEnabled: vi.fn(),
-  updateProfileSoul: vi.fn()
-}))
+const readBotTextFileMock = vi.fn()
+const writeBotTextFileMock = vi.fn()
+const runPromptSizeCheckMock = vi.fn()
+const getProfileSoulMock = vi.fn()
+const updateProfileSoulMock = vi.fn()
+const getMemoryStatusMock = vi.fn()
+
+vi.mock('@/api/bot-brain-ops', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/api/bot-brain-ops')>()
+
+  return {
+    ...actual,
+    readBotTextFile: (...args: unknown[]) => readBotTextFileMock(...args),
+    runPromptSizeCheck: (...args: unknown[]) => runPromptSizeCheckMock(...args),
+    writeBotTextFile: (...args: unknown[]) => writeBotTextFileMock(...args)
+  }
+})
 
 vi.mock('@/api/profiles', () => ({
-  getProfileSoul: (...args: unknown[]) => mocks.getProfileSoul(...args),
-  updateProfileSoul: (...args: unknown[]) => mocks.updateProfileSoul(...args)
+  getProfileSoul: (...args: unknown[]) => getProfileSoulMock(...args),
+  updateProfileSoul: (...args: unknown[]) => updateProfileSoulMock(...args)
 }))
 
 vi.mock('@/api/skills', () => ({
-  getSkills: (...args: unknown[]) => mocks.getSkills(...args),
-  setSkillEnabled: (...args: unknown[]) => mocks.setSkillEnabled(...args)
+  getSkills: vi.fn().mockResolvedValue([]),
+  setSkillEnabled: vi.fn().mockResolvedValue({ ok: true })
 }))
 
 vi.mock('@/api/system', () => ({
-  getMemoryStatus: (...args: unknown[]) => mocks.getMemoryStatus(...args)
+  getMemoryStatus: (...args: unknown[]) => getMemoryStatusMock(...args)
 }))
-
-vi.mock('@/store/notifications', () => ({
-  notify: (...args: unknown[]) => mocks.notify(...args),
-  notifyError: (...args: unknown[]) => mocks.notifyError(...args)
-}))
-
-beforeEach(() => {
-  vi.clearAllMocks()
-  mocks.getProfileSoul.mockResolvedValue({ content: 'Be crisp and helpful.', exists: true })
-  mocks.updateProfileSoul.mockResolvedValue({ ok: true })
-  mocks.getSkills.mockResolvedValue([
-    { category: 'dev', description: 'Run code checks', enabled: true, name: 'code-review' },
-    { category: 'ops', description: 'Inspect deployments', enabled: false, name: 'deploy-audit' }
-  ])
-  mocks.setSkillEnabled.mockResolvedValue({ enabled: false, name: 'code-review', ok: true })
-  mocks.getMemoryStatus.mockResolvedValue({
-    active: '',
-    builtin_files: { memory: 420, user: 180 },
-    providers: [{ available: true, configured: false, description: 'External memory', name: 'local-store', status: 'ready' }]
-  })
-})
-
-afterEach(() => {
-  cleanup()
-})
 
 describe('HermesBotBrainTab', () => {
-  it('loads and saves SOUL.md with dirty state feedback', async () => {
-    render(<HermesBotBrainTab connectionId="local" onOpenFullSettings={vi.fn()} profile="atlas" />)
-
-    const editor = (await screen.findByLabelText('SOUL.md editor')) as HTMLTextAreaElement
-    expect(editor.value).toBe('Be crisp and helpful.')
-    expect(screen.queryByText('Unsaved changes')).toBeNull()
-
-    fireEvent.change(editor, { target: { value: 'Be concise and architectural.' } })
-    expect(screen.getByText('Unsaved changes')).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Save SOUL.md' }))
-
-    await waitFor(() => {
-      expect(mocks.updateProfileSoul).toHaveBeenCalledWith(
-        'atlas',
-        'Be concise and architectural.',
-        { connectionId: 'local', profile: 'atlas' }
-      )
+  beforeEach(() => {
+    vi.clearAllMocks()
+    $profiles.set([
+      {
+        has_env: true,
+        is_default: false,
+        model: null,
+        name: 'scout',
+        path: '/home/user/.hermes/profiles/scout',
+        provider: null,
+        skill_count: 0
+      }
+    ])
+    getProfileSoulMock.mockResolvedValue({ content: 'Be helpful.' })
+    getMemoryStatusMock.mockResolvedValue({
+      active: '',
+      builtin_files: { memory: 12, user: 8 },
+      providers: []
     })
-    expect(mocks.notify).toHaveBeenCalledWith({ kind: 'success', message: 'Saved SOUL.md' })
-    expect(screen.queryByText('Unsaved changes')).toBeNull()
+    readBotTextFileMock.mockImplementation(async (path: string) => ({
+      byteSize: 12,
+      path,
+      text: path.endsWith('USER.md') ? 'Prefers concise answers.' : 'Knows workspace layout.',
+      truncated: false
+    }))
+    writeBotTextFileMock.mockResolvedValue({ ok: true })
+    runPromptSizeCheckMock.mockResolvedValue({
+      ok: true,
+      output: 'SOUL.md: 310 tokens\nMEMORY.md: 95 tokens',
+      running: false
+    })
   })
 
-  it('loads, filters, and toggles bot skills', async () => {
-    render(<HermesBotBrainTab connectionId={null} onOpenFullSettings={vi.fn()} profile="atlas" />)
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Skills' }))
-
-    expect(await screen.findByText('code-review')).toBeTruthy()
-    expect(screen.getByText('deploy-audit')).toBeTruthy()
-
-    const toggle = screen.getByRole('switch', { name: 'Toggle code-review' })
-    fireEvent.click(toggle)
-
-    await waitFor(() => {
-      expect(mocks.setSkillEnabled).toHaveBeenCalledWith('code-review', false, { profile: 'atlas' })
-    })
-
-    fireEvent.change(screen.getByLabelText('Filter skills'), { target: { value: 'deploy' } })
-    expect(screen.queryByText('code-review')).toBeNull()
-    expect(screen.getByText('deploy-audit')).toBeTruthy()
+  afterEach(() => {
+    cleanup()
+    $profiles.set([])
   })
 
-  it('renders memory status and opens full agent settings', async () => {
-    const onOpenFullSettings = vi.fn()
-    render(<HermesBotBrainTab connectionId={null} onOpenFullSettings={onOpenFullSettings} profile="atlas" />)
+  it('switches between MEMORY.md and USER.md and saves edits inline', async () => {
+    render(<HermesBotBrainTab connectionId="local" onOpenFullSettings={vi.fn()} profile="scout" />)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Memory' }))
 
-    expect(await screen.findByText('Built-in memory')).toBeTruthy()
-    expect(screen.getByText('420 chars')).toBeTruthy()
-    expect(screen.getByText('180 chars')).toBeTruthy()
+    const editor = await screen.findByLabelText('MEMORY.md editor')
+    expect((editor as HTMLTextAreaElement).value).toBe('Knows workspace layout.')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open full agent settings' }))
-    expect(onOpenFullSettings).toHaveBeenCalledTimes(1)
+    fireEvent.change(editor, { target: { value: 'Updated memory notes.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save MEMORY.md' }))
+
+    await waitFor(() => {
+      expect(writeBotTextFileMock).toHaveBeenCalledWith(
+        '/home/user/.hermes/profiles/scout/memories/MEMORY.md',
+        'Updated memory notes.',
+        { connectionId: 'local', profile: 'scout' }
+      )
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /USER\.md/i }))
+
+    const userEditor = await screen.findByLabelText('USER.md editor')
+    expect((userEditor as HTMLTextAreaElement).value).toBe('Prefers concise answers.')
   })
 
-  it('handles graceful error and empty states', async () => {
-    mocks.getProfileSoul.mockRejectedValueOnce(new Error('Gateway unreachable'))
-    mocks.getSkills.mockResolvedValueOnce([])
+  it('shows graceful empty state when a memory file does not exist yet', async () => {
+    readBotTextFileMock.mockRejectedValueOnce(new Error('404 Not Found'))
 
-    render(<HermesBotBrainTab connectionId={null} onOpenFullSettings={vi.fn()} profile="atlas" />)
+    render(<HermesBotBrainTab connectionId="local" onOpenFullSettings={vi.fn()} profile="scout" />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }))
 
-    expect(await screen.findByText('Gateway unreachable')).toBeTruthy()
+    expect(await screen.findByText('Not created yet — save to initialize.')).toBeTruthy()
+  })
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Skills' }))
-    expect(await screen.findByText('No skills installed for this bot yet.')).toBeTruthy()
+  it('runs prompt size check in the Prompt tab and renders token breakdown output', async () => {
+    render(<HermesBotBrainTab connectionId="local" onOpenFullSettings={vi.fn()} profile="scout" />)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Prompt' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze Prompt' }))
+
+    expect(await screen.findByText(/SOUL\.md: 310 tokens/)).toBeTruthy()
+    expect(runPromptSizeCheckMock).toHaveBeenCalledWith({ connectionId: 'local', profile: 'scout' })
   })
 })

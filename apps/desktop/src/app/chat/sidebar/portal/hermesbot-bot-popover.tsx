@@ -2,6 +2,8 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 
+import { autoDescribeBot, openBotTerminal } from '@/api/bot-brain-ops'
+import { getCronJobs } from '@/api/cron'
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
 import { CRON_ROUTE } from '@/app/routes'
@@ -12,13 +14,15 @@ import { Input } from '@/components/ui/input'
 import { PopoverContent } from '@/components/ui/popover'
 import { WinkfoldAvatarPicker } from '@/components/ui/winkfold-avatar-picker'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
-import { Brain, Clock, Download, MessageSquarePlus, Palette, Pin, Settings, X } from '@/lib/icons'
+import { Activity, Brain, Clock, Download, Loader2, MessageSquarePlus, Palette, Pin, Settings, Terminal, X } from '@/lib/icons'
 import { HermesBotBrainTab } from './hermesbot-bot-brain-tab'
 import { isBotPinnedInSidebar } from './hermesbot-pinned-bots'
 import { resolveBotAccentColor } from '@/lib/winkfold-spec'
 import { $botMeta, $lastRoster, saveBotMeta } from '@/plugins/hermes-bots/data'
 import { botRosterMeta } from '@/plugins/hermes-bots/routing'
 import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
+import { refreshFleetRoster } from '@/store/fleet-roster'
+import { notify, notifyError } from '@/store/notifications'
 import { $portalAgentAvatars, resolvePortalAgentAvatar, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 import { $profileColors, setProfileColor } from '@/store/profile'
 import { runExportProfileFlow } from '@/store/profile-share'
@@ -59,11 +63,36 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
   const [title, setTitle] = useState(initialTitle)
   const [description, setDescription] = useState(initialDescription)
   const [saving, setSaving] = useState(false)
+  const [activeRoutinesCount, setActiveRoutinesCount] = useState<number | null>(null)
+  const [describing, setDescribing] = useState(false)
+  const [openingTerminal, setOpeningTerminal] = useState(false)
+  const scope = connectionId ? { connectionId, profile } : { profile }
 
   useEffect(() => {
     setTitle(initialTitle)
     setDescription(initialDescription)
   }, [initialDescription, initialTitle, profile])
+
+  useEffect(() => {
+    let cancelled = false
+    setActiveRoutinesCount(null)
+
+    void getCronJobs(profile)
+      .then(jobs => {
+        if (!cancelled && Array.isArray(jobs)) {
+          setActiveRoutinesCount(jobs.filter(job => job.enabled !== false).length)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActiveRoutinesCount(null)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [profile])
 
   const dirty = title.trim() !== initialTitle || description.trim() !== initialDescription
 
@@ -117,6 +146,48 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
 
   const handleExportBot = () => {
     void runExportProfileFlow(profile, { connectionId })
+  }
+
+  const handleOpenTerminal = async () => {
+    if (openingTerminal) {
+      return
+    }
+
+    setOpeningTerminal(true)
+
+    try {
+      await openBotTerminal(profile, scope)
+      notify({ kind: 'success', message: `Opened terminal for ${identity.title}` })
+    } catch (error) {
+      notifyError(error, 'Failed to open bot terminal')
+    } finally {
+      setOpeningTerminal(false)
+    }
+  }
+
+  const handleAutoDescribe = async () => {
+    if (describing) {
+      return
+    }
+
+    setDescribing(true)
+
+    try {
+      const res = await autoDescribeBot(profile, scope, true)
+
+      if (res.ok && res.description) {
+        setDescription(res.description)
+        await saveBotMeta(bot, { description: res.description })
+        void refreshFleetRoster({ force: true })
+        notify({ kind: 'success', message: 'Updated bot description' })
+      } else {
+        notifyError(new Error(res.reason || 'Could not auto-describe bot'), 'Could not auto-describe bot')
+      }
+    } catch (error) {
+      notifyError(error, 'Failed to auto-describe bot')
+    } finally {
+      setDescribing(false)
+    }
   }
 
   return (
@@ -238,7 +309,41 @@ export function HermesBotCustomizePopover({ identity, onClose }: HermesBotCustom
             </button>
             <button className="hb-bot-popover-action" onClick={handleOpenRoutines} type="button">
               <Clock aria-hidden className="size-4" />
-              <span>Bot Routines</span>
+              <span className="flex-1 text-left">Bot Routines</span>
+              {activeRoutinesCount !== null && activeRoutinesCount > 0 ? (
+                <span
+                  className="rounded-full bg-(--ui-bg-secondary) px-1.5 py-0.5 text-[0.6875rem] font-medium tabular-nums text-(--ui-text-secondary)"
+                  data-slot="hb-bot-routines-badge"
+                >
+                  {activeRoutinesCount} active
+                </span>
+              ) : null}
+            </button>
+            <button
+              className="hb-bot-popover-action"
+              disabled={openingTerminal}
+              onClick={() => void handleOpenTerminal()}
+              type="button"
+            >
+              {openingTerminal ? (
+                <Loader2 aria-hidden className="size-4 animate-spin" />
+              ) : (
+                <Terminal aria-hidden className="size-4" />
+              )}
+              <span>Open Terminal</span>
+            </button>
+            <button
+              className="hb-bot-popover-action"
+              disabled={describing}
+              onClick={() => void handleAutoDescribe()}
+              type="button"
+            >
+              {describing ? (
+                <Loader2 aria-hidden className="size-4 animate-spin" />
+              ) : (
+                <Activity aria-hidden className="size-4" />
+              )}
+              <span>{describing ? 'Describing…' : 'Auto-Describe'}</span>
             </button>
             <button className="hb-bot-popover-action" onClick={handleExportBot} type="button">
               <Download aria-hidden className="size-4" />

@@ -1,5 +1,12 @@
+import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import {
+  readBotTextFile,
+  resolveBotMemoryFilePath,
+  runPromptSizeCheck,
+  writeBotTextFile
+} from '@/api/bot-brain-ops'
 import { getProfileSoul, updateProfileSoul } from '@/api/profiles'
 import { getSkills, setSkillEnabled } from '@/api/skills'
 import { getMemoryStatus } from '@/api/system'
@@ -7,9 +14,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { Cpu, FileText, Settings, Wrench } from '@/lib/icons'
+import { BarChart3, Cpu, FileText, Loader2, RefreshCw, Settings, Wrench } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { notify, notifyError } from '@/store/notifications'
+import { $profiles } from '@/store/profile'
 import type { MemoryStatusResponse, SkillInfo } from '@/types/hermes'
 
 export interface HermesBotBrainTabProps {
@@ -18,12 +26,24 @@ export interface HermesBotBrainTabProps {
   profile: string
 }
 
-type BrainSection = 'memory' | 'skills' | 'soul'
+type BrainSection = 'memory' | 'prompt' | 'skills' | 'soul'
+type MemoryFileName = 'MEMORY.md' | 'USER.md'
+
+function isMissingFileError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase()
+
+  return message.includes('404') || message.includes('not found') || message.includes('no such file')
+}
 
 export function HermesBotBrainTab({ connectionId, onOpenFullSettings, profile }: HermesBotBrainTabProps) {
+  const profiles = useStore($profiles)
   const scope = useMemo(
     () => (connectionId ? { connectionId, profile } : { profile }),
     [connectionId, profile]
+  )
+  const profilePath = useMemo(
+    () => profiles.find(item => item.name === profile)?.path ?? null,
+    [profile, profiles]
   )
 
   const [section, setSection] = useState<BrainSection>('soul')
@@ -45,6 +65,24 @@ export function HermesBotBrainTab({ connectionId, onOpenFullSettings, profile }:
   const [memoryLoaded, setMemoryLoaded] = useState(false)
   const [memoryError, setMemoryError] = useState<null | string>(null)
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatusResponse | null>(null)
+  const [memoryFile, setMemoryFile] = useState<MemoryFileName>('MEMORY.md')
+  const [memoryFileLoading, setMemoryFileLoading] = useState(false)
+  const [memoryFileMissing, setMemoryFileMissing] = useState(false)
+  const [memoryFileError, setMemoryFileError] = useState<null | string>(null)
+  const [memoryWriteError, setMemoryWriteError] = useState<null | string>(null)
+  const [savedMemoryText, setSavedMemoryText] = useState('')
+  const [memoryDraft, setMemoryDraft] = useState('')
+  const [memorySaving, setMemorySaving] = useState(false)
+
+  const [promptRunning, setPromptRunning] = useState(false)
+  const [promptOutput, setPromptOutput] = useState('')
+  const [promptError, setPromptError] = useState<null | string>(null)
+  const [promptAnalyzed, setPromptAnalyzed] = useState(false)
+
+  const activeMemoryPath = useMemo(
+    () => resolveBotMemoryFilePath(profile, memoryFile, profilePath),
+    [memoryFile, profile, profilePath]
+  )
 
   const loadSoul = useCallback(async () => {
     setSoulLoading(true)
@@ -92,10 +130,37 @@ export function HermesBotBrainTab({ connectionId, onOpenFullSettings, profile }:
     }
   }, [scope])
 
+  const loadMemoryFile = useCallback(async () => {
+    setMemoryFileLoading(true)
+    setMemoryFileError(null)
+    setMemoryWriteError(null)
+    setMemoryFileMissing(false)
+
+    try {
+      const res = await readBotTextFile(activeMemoryPath, scope)
+      const text = typeof res?.text === 'string' ? res.text : ''
+      setSavedMemoryText(text)
+      setMemoryDraft(text)
+    } catch (error) {
+      if (isMissingFileError(error)) {
+        setMemoryFileMissing(true)
+        setSavedMemoryText('')
+        setMemoryDraft('')
+      } else {
+        setMemoryFileError(error instanceof Error ? error.message : `Failed to load ${memoryFile}`)
+      }
+    } finally {
+      setMemoryFileLoading(false)
+    }
+  }, [activeMemoryPath, memoryFile, scope])
+
   useEffect(() => {
     setSkillsLoaded(false)
     setMemoryLoaded(false)
     setSkillFilter('')
+    setPromptOutput('')
+    setPromptError(null)
+    setPromptAnalyzed(false)
     void loadSoul()
   }, [loadSoul])
 
@@ -106,6 +171,72 @@ export function HermesBotBrainTab({ connectionId, onOpenFullSettings, profile }:
       void loadMemory()
     }
   }, [loadMemory, loadSkills, memoryLoaded, memoryLoading, section, skillsLoaded, skillsLoading])
+
+  useEffect(() => {
+    if (section === 'memory') {
+      void loadMemoryFile()
+    }
+  }, [loadMemoryFile, section])
+
+  const memoryDirty = memoryDraft !== savedMemoryText
+
+  const handleSaveMemoryFile = async () => {
+    if (memorySaving || !memoryDirty) {
+      return
+    }
+
+    setMemorySaving(true)
+    setMemoryWriteError(null)
+
+    try {
+      await writeBotTextFile(activeMemoryPath, memoryDraft, scope)
+      setSavedMemoryText(memoryDraft)
+      setMemoryFileMissing(false)
+      setMemoryStatus(prev => {
+        if (!prev) {
+          return prev
+        }
+
+        const key = memoryFile === 'MEMORY.md' ? 'memory' : 'user'
+
+        return {
+          ...prev,
+          builtin_files: {
+            ...prev.builtin_files,
+            [key]: memoryDraft.length
+          }
+        }
+      })
+      notify({ kind: 'success', message: `Saved ${memoryFile}` })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : `Failed to save ${memoryFile}`
+      setMemoryWriteError(message)
+      notifyError(error, `Failed to save ${memoryFile}`)
+    } finally {
+      setMemorySaving(false)
+    }
+  }
+
+  const handleAnalyzePrompt = async () => {
+    if (promptRunning) {
+      return
+    }
+
+    setPromptRunning(true)
+    setPromptError(null)
+
+    try {
+      const result = await runPromptSizeCheck(scope)
+      setPromptAnalyzed(true)
+      setPromptOutput(result.output)
+
+      if (!result.ok) {
+        setPromptError(result.error || 'Prompt analysis failed.')
+      }
+    } finally {
+      setPromptRunning(false)
+    }
+  }
 
   const soulDirty = soulDraft !== savedSoul
 
@@ -162,14 +293,15 @@ export function HermesBotBrainTab({ connectionId, onOpenFullSettings, profile }:
     <div className="flex flex-col gap-2.5 p-3" data-slot="hb-bot-brain-tab">
       <div
         aria-label="Brain sections"
-        className="grid grid-cols-3 gap-1 rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) p-0.5"
+        className="grid grid-cols-4 gap-1 rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) p-0.5"
         role="tablist"
       >
         {(
           [
             { icon: FileText, id: 'soul', label: 'SOUL' },
             { icon: Wrench, id: 'skills', label: 'Skills' },
-            { icon: Cpu, id: 'memory', label: 'Memory' }
+            { icon: Cpu, id: 'memory', label: 'Memory' },
+            { icon: BarChart3, id: 'prompt', label: 'Prompt' }
           ] as const
         ).map(item => {
           const Icon = item.icon
@@ -311,45 +443,97 @@ export function HermesBotBrainTab({ connectionId, onOpenFullSettings, profile }:
           ) : !memoryStatus ? (
             <div className="py-5 text-center text-xs text-(--ui-text-tertiary)">No memory data available.</div>
           ) : (
-            <div className="flex max-h-[210px] flex-col gap-2 overflow-y-auto">
-              <div className="rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) p-2.5">
+            <div className="flex flex-col gap-2">
+              <div className="rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) p-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-(--ui-text-tertiary)">Active backend</span>
                   <span className="font-medium text-(--ui-text-primary)">
                     {memoryStatus.active || 'Built-in memory'}
                   </span>
                 </div>
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <div className="rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-primary) px-2 py-1.5">
-                    <div className="text-[0.6875rem] text-(--ui-text-tertiary)">MEMORY.md</div>
-                    <div className="text-xs font-semibold tabular-nums text-(--ui-text-primary)">
-                      {memoryStatus.builtin_files?.memory ?? 0} chars
-                    </div>
-                  </div>
-                  <div className="rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-primary) px-2 py-1.5">
-                    <div className="text-[0.6875rem] text-(--ui-text-tertiary)">USER.md</div>
-                    <div className="text-xs font-semibold tabular-nums text-(--ui-text-primary)">
-                      {memoryStatus.builtin_files?.user ?? 0} chars
-                    </div>
-                  </div>
+                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { chars: memoryStatus.builtin_files?.memory ?? 0, id: 'MEMORY.md' },
+                      { chars: memoryStatus.builtin_files?.user ?? 0, id: 'USER.md' }
+                    ] as const
+                  ).map(entry => {
+                    const selected = memoryFile === entry.id
+
+                    return (
+                      <button
+                        aria-pressed={selected}
+                        className={cn(
+                          'rounded border px-2 py-1.5 text-left transition-colors',
+                          selected
+                            ? 'border-(--ui-accent) bg-(--ui-bg-primary)'
+                            : 'border-(--ui-stroke-secondary) bg-(--ui-bg-primary) hover:border-(--ui-text-tertiary)'
+                        )}
+                        key={entry.id}
+                        onClick={() => setMemoryFile(entry.id)}
+                        type="button"
+                      >
+                        <div className="text-[0.6875rem] text-(--ui-text-tertiary)">{entry.id}</div>
+                        <div className="text-xs font-semibold tabular-nums text-(--ui-text-primary)">
+                          {entry.chars} chars
+                        </div>
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
 
-              {Array.isArray(memoryStatus.providers) && memoryStatus.providers.length > 0 ? (
-                <div className="flex flex-col gap-1">
-                  {memoryStatus.providers.slice(0, 4).map(provider => (
-                    <div
-                      className="flex items-center justify-between gap-2 rounded-md border border-(--ui-stroke-secondary) px-2.5 py-1.5 text-xs"
-                      key={provider.name}
-                    >
-                      <span className="truncate font-medium text-(--ui-text-primary)">{provider.name}</span>
-                      <span className="shrink-0 text-[0.6875rem] text-(--ui-text-tertiary)">
-                        {provider.configured ? 'Configured' : provider.available ? 'Available' : 'Unavailable'}
+              <div className="flex flex-col gap-1.5" data-slot="hb-brain-memory-editor">
+                {memoryFileLoading ? (
+                  <div className="py-4 text-center text-xs text-(--ui-text-tertiary)">Loading {memoryFile}…</div>
+                ) : memoryFileError ? (
+                  <div className="flex flex-col items-center gap-1.5 rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) px-2.5 py-3 text-center">
+                    <div className="text-xs text-destructive">{memoryFileError}</div>
+                    <Button onClick={() => void loadMemoryFile()} size="sm" type="button" variant="secondary">
+                      Retry
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[0.6875rem] font-medium text-(--ui-text-tertiary)">
+                        {memoryFile}
                       </span>
+                      {memoryDirty ? (
+                        <span className="shrink-0 text-[0.6875rem] font-medium text-(--ui-accent)">
+                          Unsaved changes
+                        </span>
+                      ) : memoryFileMissing ? (
+                        <span className="shrink-0 text-[0.6875rem] text-(--ui-text-tertiary)">
+                          Not created yet — save to initialize.
+                        </span>
+                      ) : null}
                     </div>
-                  ))}
-                </div>
-              ) : null}
+                    <Textarea
+                      aria-label={`${memoryFile} editor`}
+                      className="max-h-[140px] min-h-[96px] resize-none font-mono text-xs leading-relaxed"
+                      onChange={event => setMemoryDraft(event.target.value)}
+                      placeholder={`No entries in ${memoryFile} yet.`}
+                      value={memoryDraft}
+                    />
+                    {memoryWriteError ? (
+                      <div className="text-[0.6875rem] text-destructive" data-slot="hb-brain-memory-write-error">
+                        Read-only or write refused: {memoryWriteError}
+                      </div>
+                    ) : null}
+                    <div className="flex items-center justify-end">
+                      <Button
+                        disabled={!memoryDirty || memorySaving}
+                        onClick={() => void handleSaveMemoryFile()}
+                        size="sm"
+                        type="button"
+                      >
+                        {memorySaving ? 'Saving…' : `Save ${memoryFile}`}
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -363,6 +547,60 @@ export function HermesBotBrainTab({ connectionId, onOpenFullSettings, profile }:
             <Settings aria-hidden className="size-3.5" />
             <span>Open full agent settings</span>
           </Button>
+        </div>
+      )}
+
+      {section === 'prompt' && (
+        <div className="flex flex-col gap-2.5" data-slot="hb-brain-prompt">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[0.6875rem] font-medium text-(--ui-text-tertiary)">
+              Prompt token budget ({profile})
+            </span>
+            <Button
+              disabled={promptRunning}
+              onClick={() => void handleAnalyzePrompt()}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {promptRunning ? (
+                <Loader2 aria-hidden className="size-3 animate-spin" />
+              ) : (
+                <RefreshCw aria-hidden className="size-3" />
+              )}
+              <span>{promptRunning ? 'Analyzing…' : promptAnalyzed ? 'Re-analyze' : 'Analyze Prompt'}</span>
+            </Button>
+          </div>
+
+          {promptRunning && !promptOutput ? (
+            <div className="flex items-center justify-center gap-2 rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) py-8 text-xs text-(--ui-text-tertiary)">
+              <Loader2 aria-hidden className="size-3.5 animate-spin" />
+              <span>Analyzing prompt budget…</span>
+            </div>
+          ) : promptError ? (
+            <div className="flex flex-col items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
+              <div className="text-xs text-destructive">{promptError}</div>
+              {promptOutput ? (
+                <pre
+                  className="max-h-[160px] w-full overflow-auto rounded bg-(--ui-bg-primary) p-2 font-mono text-[0.6875rem] leading-relaxed text-(--ui-text-primary)"
+                  data-slot="hb-prompt-size-output"
+                >
+                  {promptOutput}
+                </pre>
+              ) : null}
+            </div>
+          ) : promptOutput ? (
+            <pre
+              className="max-h-[210px] w-full overflow-auto rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) p-2.5 font-mono text-[0.6875rem] leading-relaxed text-(--ui-text-primary)"
+              data-slot="hb-prompt-size-output"
+            >
+              {promptOutput}
+            </pre>
+          ) : (
+            <div className="rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) px-3 py-6 text-center text-xs text-(--ui-text-tertiary)">
+              Inspect how many tokens SOUL.md, memory, skills, and tools consume on every turn.
+            </div>
+          )}
         </div>
       )}
     </div>

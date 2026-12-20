@@ -1,3 +1,4 @@
+import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -7,6 +8,7 @@ import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-s
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
+import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
@@ -32,6 +34,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import {
@@ -39,10 +42,20 @@ import {
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
-import { ChevronDown, Mic, Plus, Square, X } from '@/lib/icons'
+import { ChevronDown, Layers3, Mic, Plus, Square, X } from '@/lib/icons'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
-import { $currentModel, $currentReasoningEffort, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
+import { cn } from '@/lib/utils'
+import {
+  $activeSessionId,
+  $busy,
+  $currentModel,
+  $currentReasoningEffort,
+  $currentUsage,
+  $defaultReasoningEffort,
+  setModelPickerOpen
+} from '@/store/session'
+import { $focusedRuntimeId, $focusedSessionState } from '@/store/session-states'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
@@ -393,6 +406,114 @@ function HermesBotWindowControls() {
   )
 }
 
+function HermesBotHeaderContextMeter() {
+  const focusedRuntimeId = useStore($focusedRuntimeId)
+  const focusedState = useStore($focusedSessionState)
+  const activeSessionId = useStore($activeSessionId)
+  const primaryUsage = useStore($currentUsage)
+  const primaryBusy = useStore($busy)
+
+  const runtimeId = focusedRuntimeId ?? activeSessionId
+  const usage = focusedState?.usage ?? primaryUsage
+  const busy = focusedRuntimeId ? Boolean(focusedState?.busy) : primaryBusy
+  const compact = useCompactConversation({ busy, sessionId: runtimeId })
+
+  const contextUsed = usage?.context_used ?? 0
+  const contextMax = usage?.context_max ?? 0
+  const rawPercent = usage?.context_percent ?? (contextMax > 0 ? (contextUsed / contextMax) * 100 : 0)
+  const percent = Math.max(0, Math.min(100, Math.round(rawPercent)))
+
+  if (!(contextUsed > 0 || percent > 0)) {
+    return null
+  }
+
+  const radius = 5.5
+  const circumference = 2 * Math.PI * radius
+  const dashOffset = circumference * (1 - percent / 100)
+  const toneClass =
+    percent >= 90
+      ? 'text-rose-400'
+      : percent >= 70
+        ? 'text-amber-400'
+        : 'text-(--portal-text-tertiary)'
+  const tokenLabel =
+    contextMax > 0
+      ? `${compactNumber(contextUsed)} / ${compactNumber(contextMax)} tokens`
+      : `${percent}% context used`
+
+  return (
+    <Popover>
+      <Tip label={tokenLabel} placement="toolbar">
+        <PopoverTrigger asChild>
+          <button
+            aria-label={`Context usage ${percent}% (${tokenLabel})`}
+            className={cn(
+              'inline-flex h-7 items-center gap-1 rounded border border-(--portal-stroke-hairline) bg-transparent px-1.5 text-[11px] font-medium tabular-nums transition-colors hover:bg-(--portal-surface-row-hover) [-webkit-app-region:no-drag]',
+              toneClass
+            )}
+            data-no-drag=""
+            data-slot="hb-header-context-meter"
+            onPointerDown={event => event.stopPropagation()}
+            type="button"
+          >
+            <svg aria-hidden className="size-3.5 -rotate-90" viewBox="0 0 14 14">
+              <circle
+                className="opacity-25"
+                cx="7"
+                cy="7"
+                fill="none"
+                r={radius}
+                stroke="currentColor"
+                strokeWidth="1.75"
+              />
+              <circle
+                cx="7"
+                cy="7"
+                fill="none"
+                r={radius}
+                stroke="currentColor"
+                strokeDasharray={circumference}
+                strokeDashoffset={dashOffset}
+                strokeLinecap="round"
+                strokeWidth="1.75"
+              />
+            </svg>
+            <span>{percent}%</span>
+          </button>
+        </PopoverTrigger>
+      </Tip>
+      <PopoverContent
+        align="end"
+        className="w-56 p-3 text-xs"
+        data-no-drag=""
+        data-slot="hb-header-context-popover"
+        side="bottom"
+        sideOffset={6}
+      >
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-(--portal-text-primary)">Context window</span>
+            <span className={cn('font-mono text-[11px] font-semibold tabular-nums', toneClass)}>
+              {percent}%
+            </span>
+          </div>
+          <p className="text-[11px] text-(--portal-text-secondary)">{tokenLabel}</p>
+          <Button
+            className="w-full justify-center gap-1.5 text-xs"
+            disabled={compact.unavailable || compact.busy || compact.pending}
+            onClick={() => compact.onRequest()}
+            size="sm"
+            variant={percent >= 60 ? 'default' : 'secondary'}
+          >
+            <Layers3 aria-hidden className="size-3.5" />
+            <span>{compact.pending ? 'Compacting…' : 'Compact conversation'}</span>
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 function HermesBotHeaderModelPill() {
   const model = useStore($currentModel)
   const effort = useStore($currentReasoningEffort)
@@ -461,6 +582,7 @@ function HermesBotHeaderQuickActions() {
           <span>Thread</span>
         </button>
       </Tip>
+      <HermesBotHeaderContextMeter />
       <HermesBotHeaderModelPill />
       <Tip label="Voice mode" placement="toolbar">
         <button
