@@ -42,7 +42,7 @@ import {
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
-import { ChevronDown, Layers3, Mic, Plus, Square, X } from '@/lib/icons'
+import { ArrowBarToDown, ChevronDown, Layers3, Mic, Plus, Square, X } from '@/lib/icons'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
@@ -56,12 +56,15 @@ import {
   setModelPickerOpen
 } from '@/store/session'
 import { $focusedRuntimeId, $focusedSessionState } from '@/store/session-states'
+import { $caduceusChatFollow, toggleAlwaysFollowLatest } from '@/store/caduceus-chat-follow'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
+import { requestAllScrollToBottom } from '@/store/thread-scroll'
+import { triggerHaptic } from '@/lib/haptics'
 
 import { $widthClass } from './breakpoints'
 import {
@@ -550,6 +553,41 @@ function HermesBotHeaderModelPill() {
   )
 }
 
+function HermesBotHeaderFollowToggle() {
+  const { alwaysFollowLatest } = useStore($caduceusChatFollow)
+  const label = alwaysFollowLatest ? 'Always follow latest: On' : 'Always follow latest: Off'
+
+  return (
+    <Tip label={label} placement="toolbar">
+      <button
+        aria-label="Toggle always follow latest messages"
+        aria-pressed={alwaysFollowLatest}
+        className={cn(
+          'inline-flex size-7 items-center justify-center rounded transition-colors [-webkit-app-region:no-drag]',
+          alwaysFollowLatest
+            ? 'border border-primary/35 bg-primary/10 text-primary hover:bg-primary/15'
+            : 'text-(--portal-text-tertiary) hover:bg-(--portal-surface-row-hover) hover:text-(--portal-text-primary)'
+        )}
+        data-active={alwaysFollowLatest ? 'true' : undefined}
+        data-no-drag=""
+        data-slot="hb-header-follow-toggle"
+        onClick={() => {
+          triggerHaptic('selection')
+          const next = toggleAlwaysFollowLatest()
+
+          if (next) {
+            requestAllScrollToBottom({ force: true })
+          }
+        }}
+        onPointerDown={event => event.stopPropagation()}
+        type="button"
+      >
+        <ArrowBarToDown aria-hidden className="size-3.5" />
+      </button>
+    </Tip>
+  )
+}
+
 function HermesBotHeaderQuickActions() {
   const { connectionId, identity, profile } = useActiveTopBarBot()
   const newThreadLabel = `New thread with ${identity.title}`
@@ -584,6 +622,7 @@ function HermesBotHeaderQuickActions() {
       </Tip>
       <HermesBotHeaderContextMeter />
       <HermesBotHeaderModelPill />
+      <HermesBotHeaderFollowToggle />
       <Tip label="Voice mode" placement="toolbar">
         <button
           aria-label="Toggle voice mode"

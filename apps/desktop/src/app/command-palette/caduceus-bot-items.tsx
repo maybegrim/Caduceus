@@ -14,6 +14,7 @@ import { agentKey } from '@/app/chat/sidebar/use-simplified-agents'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import {
+  ArrowBarToDown,
   Download,
   Layers3,
   MessageCircle,
@@ -31,6 +32,7 @@ import { botRosterMeta } from '@/plugins/hermes-bots/routing'
 import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { checkCaduceusAppUpdate } from '@/store/caduceus-app-updates'
+import { $caduceusChatFollow, toggleAlwaysFollowLatest } from '@/store/caduceus-chat-follow'
 import { openCaduceusIntro } from '@/store/caduceus-intro'
 import { $focusedAgentOwner } from '@/store/focused-agent'
 import {
@@ -41,6 +43,7 @@ import {
 } from '@/store/profile'
 import { $profileDotStateByScope, profileDotSummaryFor } from '@/store/profile-dot-state'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
+import { requestAllScrollToBottom } from '@/store/thread-scroll'
 import { useTheme } from '@/themes/context'
 
 import type { PaletteGroup, PaletteItem } from './index'
@@ -75,6 +78,7 @@ export function useCaduceusPaletteGroups({
   const dotStatesByScope = useStore($profileDotStateByScope)
   const focusedOwner = useStore($focusedAgentOwner)
   const activeProfile = useStore($activeGatewayProfile)
+  const chatFollow = useStore($caduceusChatFollow)
   const { renderedMode, setMode } = useTheme()
 
   const bots = useMemo<ResolvedPaletteBot[]>(() => {
@@ -318,6 +322,28 @@ export function useCaduceusPaletteGroups({
           run: () => setMode(isDark ? 'light' : 'dark')
         },
         {
+          detail: chatFollow.alwaysFollowLatest ? 'On' : 'Off',
+          detailVariant: 'state',
+          icon: ArrowBarToDown,
+          id: 'caduceus-action-toggle-always-follow',
+          keywords: ['follow', 'scroll', 'bottom', 'latest', 'auto-scroll', 'stick', 'lock', 'messages'],
+          label: 'Toggle Always Follow Latest Messages',
+          run: () => {
+            const next = toggleAlwaysFollowLatest()
+
+            if (next) {
+              requestAllScrollToBottom({ force: true })
+            }
+          }
+        },
+        {
+          icon: ArrowBarToDown,
+          id: 'caduceus-action-jump-latest',
+          keywords: ['jump', 'scroll', 'bottom', 'latest', 'end', 'recent'],
+          label: 'Jump to Latest Message',
+          run: () => requestAllScrollToBottom({ force: true })
+        },
+        {
           icon: RefreshCw,
           id: 'caduceus-action-check-updates',
           keywords: ['update', 'updates', 'caduceus', 'version', 'release', 'check'],
@@ -329,7 +355,7 @@ export function useCaduceusPaletteGroups({
         }
       ]
     }
-  }, [go, renderedMode, setMode])
+  }, [chatFollow.alwaysFollowLatest, go, renderedMode, setMode])
 
   return { botsGroup, newThreadGroup, quickActionsGroup }
 }

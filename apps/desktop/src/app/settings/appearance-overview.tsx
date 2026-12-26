@@ -25,10 +25,16 @@ import {
 } from '@/store/caduceus-background'
 import { openCaduceusIntro } from '@/store/caduceus-intro'
 import {
+  $caduceusChatFollow,
+  type CaduceusJumpBehavior,
+  setCaduceusChatFollow
+} from '@/store/caduceus-chat-follow'
+import {
   $caduceusTurnCompanion,
   type CaduceusTurnCompanionSize,
   setCaduceusTurnCompanion
 } from '@/store/caduceus-turn-companion'
+import { requestAllScrollToBottom } from '@/store/thread-scroll'
 
 import { ColorModeRow } from './appearance-theme-rows'
 import { ListRow, SettingsContent, ToggleRow } from './primitives'
@@ -45,6 +51,11 @@ const TURN_COMPANION_SIZE_OPTIONS: readonly { id: CaduceusTurnCompanionSize; lab
   { id: 'compact', label: 'Compact' },
   { id: 'medium', label: 'Medium' },
   { id: 'large', label: 'Large' }
+]
+
+const JUMP_BEHAVIOR_OPTIONS: readonly { id: CaduceusJumpBehavior; label: string }[] = [
+  { id: 'smooth', label: 'Smooth' },
+  { id: 'instant', label: 'Instant' }
 ]
 
 const ids = SETTING_IDS.appearance
@@ -65,6 +76,7 @@ export function AppearanceOverview({
   const { t } = useI18n()
   const bg = useStore($caduceusBackground)
   const avatarPrefs = useStore($caduceusAvatarPrefs)
+  const chatFollow = useStore($caduceusChatFollow)
   const turnCompanion = useStore($caduceusTurnCompanion)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -334,6 +346,47 @@ export function AppearanceOverview({
                 description="Color palette for default bot avatars."
                 title="Default Palette"
                 wide
+              />
+            </SettingsCard>
+          </SettingsGroup>
+
+          <SettingsGroup meta="Saved locally" title="Chat Scrolling & Follow">
+            <SettingsCard>
+              <ToggleRow
+                checked={chatFollow.alwaysFollowLatest}
+                description="Automatically snap to and follow incoming messages, even after scrolling up or switching threads."
+                label="Always follow latest messages"
+                onChange={alwaysFollowLatest => {
+                  triggerHaptic('selection')
+                  setCaduceusChatFollow({ alwaysFollowLatest })
+
+                  if (alwaysFollowLatest) {
+                    requestAllScrollToBottom({ force: true })
+                  }
+                }}
+              />
+              <ToggleRow
+                checked={chatFollow.followOnSend}
+                description="Jump to the bottom whenever you send or steer a message."
+                label="Follow on message send"
+                onChange={followOnSend => {
+                  triggerHaptic('selection')
+                  setCaduceusChatFollow({ followOnSend })
+                }}
+              />
+              <ListRow
+                action={
+                  <SegmentedControl
+                    onChange={jumpBehavior => {
+                      triggerHaptic('selection')
+                      setCaduceusChatFollow({ jumpBehavior })
+                    }}
+                    options={JUMP_BEHAVIOR_OPTIONS}
+                    value={chatFollow.jumpBehavior}
+                  />
+                }
+                description="Animation style when pressing the floating scroll-to-bottom button."
+                title="Jump-to-bottom animation"
               />
             </SettingsCard>
           </SettingsGroup>

@@ -1,7 +1,12 @@
 import { type RefObject, useEffect } from 'react'
 import type { ScrollToBottom } from 'use-stick-to-bottom'
 
-import { onScrollToBottomRequest, publishThreadAtBottom, resetPublishedThreadScroll } from '@/store/thread-scroll'
+import {
+  onScrollToBottomRequest,
+  publishThreadAtBottom,
+  resetPublishedThreadScroll,
+  type ScrollToBottomRequestOptions
+} from '@/store/thread-scroll'
 
 /**
  * A reader has to be this far from the bottom before the jump pill appears.
@@ -131,7 +136,7 @@ interface ThreadBottomFollowOptions {
   isAtBottom: boolean
   isHistorical: boolean
   paneVisible: boolean
-  requestToLatest: () => void
+  requestToLatest: (options?: ScrollToBottomRequestOptions) => void
   scrollRef: RefObject<HTMLElement | null>
   scrollSessionId: string | null
   scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown

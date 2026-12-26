@@ -1,6 +1,8 @@
 import { atom, Button } from '@hermes/plugin-sdk'
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
 
+import { $caduceusChatFollow } from '@/store/caduceus-chat-follow'
+
 import { canonicalApprovalPreview } from './canonical-group-approval'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod } from './canonical-group-capabilities'
 import type { CanonicalGroupRoute, CanonicalPendingAction } from './canonical-groups'
@@ -63,16 +65,33 @@ export function useStickToBottom() {
     if (!el || !content) {return}
 
     let lastTop = el.scrollTop
+    let lastMaxTop = Math.max(0, el.scrollHeight - el.clientHeight)
 
     const onScroll = () => {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+      const nextMaxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+      const nearBottom = nextMaxTop - el.scrollTop < 48
+      const clampedByShrink = nextMaxTop < lastMaxTop && lastTop - el.scrollTop <= lastMaxTop - nextMaxTop + 2
 
-      if (el.scrollTop < lastTop || nearBottom) {pinned.current = nearBottom}
+      if ($caduceusChatFollow.get().alwaysFollowLatest) {
+        pinned.current = true
+      } else if (nearBottom || (el.scrollTop < lastTop && !clampedByShrink)) {
+        pinned.current = nearBottom
+      }
+
+      lastMaxTop = nextMaxTop
       lastTop = el.scrollTop
     }
 
     const follow = () => {
-      if (pinned.current) {el.scrollTop = el.scrollHeight}
+      if ($caduceusChatFollow.get().alwaysFollowLatest) {
+        pinned.current = true
+      }
+
+      if (pinned.current) {
+        el.scrollTop = el.scrollHeight
+      }
+
+      lastMaxTop = Math.max(0, el.scrollHeight - el.clientHeight)
       lastTop = el.scrollTop
     }
 
@@ -80,9 +99,19 @@ export function useStickToBottom() {
     el.addEventListener('scroll', onScroll)
     observer.observe(content)
     observer.observe(el)
+    const unsubscribeFollow = $caduceusChatFollow.subscribe(prefs => {
+      if (prefs.alwaysFollowLatest) {
+        pinned.current = true
+        follow()
+      }
+    })
     follow()
 
-    return () => { el.removeEventListener('scroll', onScroll); observer.disconnect() }
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      observer.disconnect()
+      unsubscribeFollow()
+    }
   }, [])
 
   return ref

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionInfo } from '@/hermes'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { $caduceusChatFollow, resetCaduceusChatFollow } from '@/store/caduceus-chat-follow'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute, $profiles } from '@/store/profile'
 import {
@@ -54,11 +55,13 @@ beforeEach(() => {
   $profiles.set([])
   $botMeta.set({})
   $lastRoster.set([])
+  resetCaduceusChatFollow()
   setConnection({ connectionId: 'local', mode: 'local', url: 'http://127.0.0.1:19420' } as never)
 })
 
 afterEach(() => {
   cleanup()
+  resetCaduceusChatFollow()
   _resetSessionOwnerHintsForTests()
 })
 
@@ -141,5 +144,27 @@ describe('header single new-thread button and bot targeting', () => {
       profile: 'gbot',
       targetProfile: 'gbot'
     })
+  })
+
+  it('toggles alwaysFollowLatest from the header follow button', () => {
+    const { container } = render(
+      <Wrapper>
+        <PortalConversationHeader paneId="workspace" />
+      </Wrapper>
+    )
+
+    const toggle = container.querySelector('[data-slot="hb-header-follow-toggle"]') as HTMLButtonElement
+    expect(toggle).not.toBeNull()
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect($caduceusChatFollow.get().alwaysFollowLatest).toBe(false)
+
+    fireEvent.click(toggle)
+    expect($caduceusChatFollow.get().alwaysFollowLatest).toBe(true)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(toggle.getAttribute('data-active')).toBe('true')
+
+    fireEvent.click(toggle)
+    expect($caduceusChatFollow.get().alwaysFollowLatest).toBe(false)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
   })
 })

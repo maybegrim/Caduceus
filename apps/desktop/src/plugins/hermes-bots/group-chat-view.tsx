@@ -38,6 +38,8 @@ import {
 import type { ClipboardEvent, DragEvent, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { $caduceusChatFollow } from '@/store/caduceus-chat-follow'
+
 import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
 import { groupCreationSource, groupDrivenByDesktop, groupExecutionMode, groupRoomRecorded } from './canonical-group-capabilities'
@@ -1014,25 +1016,81 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
       return
     }
 
-    const viewport = sentinel.closest('[data-slot="scroll-area-viewport"]')
+    const viewport = sentinel.closest<HTMLElement>('[data-room-transcript]')
 
-    if (viewport) {
-      const onScroll = () => {
-        stickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80
+    if (!viewport) {
+      return
+    }
+
+    const content = sentinel.closest<HTMLElement>('[data-room-transcript-column]')
+    let lastMaxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+    let lastTop = viewport.scrollTop
+
+    const scrollToBottomNow = () => {
+      viewport.scrollTop = viewport.scrollHeight
+      lastMaxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      lastTop = viewport.scrollTop
+    }
+
+    const onScroll = () => {
+      const nextMaxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      const nearBottom = nextMaxTop - viewport.scrollTop < 80
+      const clampedByShrink = nextMaxTop < lastMaxTop && lastTop - viewport.scrollTop <= lastMaxTop - nextMaxTop + 2
+
+      if ($caduceusChatFollow.get().alwaysFollowLatest) {
+        stickToBottomRef.current = true
+      } else if (!clampedByShrink || nearBottom) {
+        stickToBottomRef.current = nearBottom
       }
 
-      viewport.addEventListener('scroll', onScroll, {
-        passive: true
-      })
+      lastMaxTop = nextMaxTop
+      lastTop = viewport.scrollTop
+    }
 
-      return () => viewport.removeEventListener('scroll', onScroll)
+    const onResize = () => {
+      if (stickToBottomRef.current || $caduceusChatFollow.get().alwaysFollowLatest) {
+        stickToBottomRef.current = true
+        scrollToBottomNow()
+      } else {
+        lastMaxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      }
+    }
+
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
+
+    if (observer && content) {
+      observer.observe(content)
+    }
+
+    viewport.addEventListener('scroll', onScroll, {
+      passive: true
+    })
+
+    const unsubscribeFollow = $caduceusChatFollow.subscribe(prefs => {
+      if (prefs.alwaysFollowLatest) {
+        stickToBottomRef.current = true
+        scrollToBottomNow()
+      }
+    })
+
+    return () => {
+      viewport.removeEventListener('scroll', onScroll)
+      observer?.disconnect()
+      unsubscribeFollow()
     }
   }, [])
   useEffect(() => {
-    if (stickToBottomRef.current) {
-      bottomSentinelRef.current?.scrollIntoView({
-        block: 'end'
-      })
+    if (stickToBottomRef.current || $caduceusChatFollow.get().alwaysFollowLatest) {
+      stickToBottomRef.current = true
+      const viewport = bottomSentinelRef.current?.closest<HTMLElement>('[data-room-transcript]')
+
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight
+      } else {
+        bottomSentinelRef.current?.scrollIntoView({
+          block: 'end'
+        })
+      }
     }
   }, [room.log.length, room.running])
 
@@ -1298,6 +1356,17 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
     // Main composer = START A NEW THREAD with the whole group (Slack shape).
     // Full descriptors ride into the turn loop: remote members keep their
     // connection fields so their turns route to their own machines.
+    const followPrefs = $caduceusChatFollow.get()
+
+    if (followPrefs.followOnSend || followPrefs.alwaysFollowLatest) {
+      stickToBottomRef.current = true
+      const viewport = bottomSentinelRef.current?.closest<HTMLElement>('[data-room-transcript]')
+
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight
+      }
+    }
+
     const minted = sendToGroupChat(group, memberDescriptors(), text, null, images)
 
     if (!minted) {

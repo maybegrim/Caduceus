@@ -87,13 +87,20 @@ export const resetPublishedThreadScroll = (publisher: { paneVisible: boolean; se
   resetThreadScroll(publisher.sessionId)
 }
 
+export interface ScrollToBottomRequestOptions {
+  animation?: 'instant' | 'smooth'
+  force?: boolean
+}
+
+type ScrollToBottomHandler = (options?: ScrollToBottomRequestOptions) => void
+
 // Cross-component bridge: the jump button lives by the composer, the viewport's
 // `scrollToBottom` lives inside the thread. The bridge registers a handler; the
 // button fires it. Mirrors the composer focus/insert emitter pattern.
-const handlers = new Map<string | null, Set<() => void>>()
+const handlers = new Map<string | null, Set<ScrollToBottomHandler>>()
 
-export const onScrollToBottomRequest = (handler: () => void, sessionId: string | null = null) => {
-  const scoped = handlers.get(sessionId) ?? new Set<() => void>()
+export const onScrollToBottomRequest = (handler: ScrollToBottomHandler, sessionId: string | null = null) => {
+  const scoped = handlers.get(sessionId) ?? new Set<ScrollToBottomHandler>()
 
   scoped.add(handler)
   handlers.set(sessionId, scoped)
@@ -107,8 +114,26 @@ export const onScrollToBottomRequest = (handler: () => void, sessionId: string |
   }
 }
 
-export const requestScrollToBottom = (sessionId: string | null = null) => {
-  handlers.get(sessionId)?.forEach(handler => handler())
+export const requestScrollToBottom = (sessionId: string | null = null, options?: ScrollToBottomRequestOptions) => {
+  handlers.get(sessionId)?.forEach(handler => {
+    if (options !== undefined) {
+      handler(options)
+    } else {
+      handler()
+    }
+  })
+}
+
+export const requestAllScrollToBottom = (options?: ScrollToBottomRequestOptions) => {
+  handlers.forEach(scoped => {
+    scoped.forEach(handler => {
+      if (options !== undefined) {
+        handler(options)
+      } else {
+        handler()
+      }
+    })
+  })
 }
 
 export type ThreadPageDirection = -1 | 1

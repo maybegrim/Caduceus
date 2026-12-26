@@ -39,11 +39,18 @@ import {
 } from '@/store/caduceus-background'
 import { $caduceusIntroOpen, completeCaduceusIntro, dismissCaduceusIntro } from '@/store/caduceus-intro'
 import {
+  $caduceusChatFollow,
+  type CaduceusJumpBehavior,
+  resetCaduceusChatFollow,
+  setCaduceusChatFollow
+} from '@/store/caduceus-chat-follow'
+import {
   $caduceusTurnCompanion,
   type CaduceusTurnCompanionSize,
   resetCaduceusTurnCompanion,
   setCaduceusTurnCompanion
 } from '@/store/caduceus-turn-companion'
+import { requestAllScrollToBottom } from '@/store/thread-scroll'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $embedMode, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
@@ -145,6 +152,7 @@ export function CaduceusCustomizeWizard() {
   const open = useStore($caduceusIntroOpen)
   const bg = useStore($caduceusBackground)
   const avatarPrefs = useStore($caduceusAvatarPrefs)
+  const chatFollow = useStore($caduceusChatFollow)
   const turnCompanion = useStore($caduceusTurnCompanion)
   const bubbleTransparency = useStore($userBubbleTransparency)
   const zoomPercent = useStore($zoomPercent)
@@ -243,6 +251,7 @@ export function CaduceusCustomizeWizard() {
     setMode('system')
     resetCaduceusBackground()
     resetCaduceusAvatarPrefs()
+    resetCaduceusChatFollow()
     resetCaduceusTurnCompanion()
     setUserBubbleTransparency(0)
     setZoomPercent(100)
@@ -673,6 +682,47 @@ export function CaduceusCustomizeWizard() {
                     description={a.modelPricingDesc}
                     label={a.modelPricingTitle}
                     onChange={setShowModelPricing}
+                  />
+                  <ToggleRow
+                    checked={chatFollow.alwaysFollowLatest}
+                    description="Automatically snap to and follow incoming messages, even after scrolling up or switching threads."
+                    label="Always follow latest messages"
+                    onChange={alwaysFollowLatest => {
+                      triggerHaptic('selection')
+                      setCaduceusChatFollow({ alwaysFollowLatest })
+
+                      if (alwaysFollowLatest) {
+                        requestAllScrollToBottom({ force: true })
+                      }
+                    }}
+                  />
+                  <ToggleRow
+                    checked={chatFollow.followOnSend}
+                    description="Jump to the bottom whenever you send or steer a message."
+                    label="Follow on message send"
+                    onChange={followOnSend => {
+                      triggerHaptic('selection')
+                      setCaduceusChatFollow({ followOnSend })
+                    }}
+                  />
+                  <ListRow
+                    action={
+                      <SegmentedControl
+                        onChange={jumpBehavior => {
+                          triggerHaptic('selection')
+                          setCaduceusChatFollow({ jumpBehavior })
+                        }}
+                        options={
+                          [
+                            { id: 'smooth', label: 'Smooth' },
+                            { id: 'instant', label: 'Instant' }
+                          ] as readonly { id: CaduceusJumpBehavior; label: string }[]
+                        }
+                        value={chatFollow.jumpBehavior}
+                      />
+                    }
+                    description="Animation style when pressing the floating scroll-to-bottom button."
+                    title="Jump-to-bottom animation"
                   />
                   <ToggleRow
                     checked={turnCompanion.enabled}

@@ -129,7 +129,7 @@ export function ScrollToBottomButton({ sessionId }: { sessionId: string | null }
           return
         }
 
-        requestScrollToBottom(scrollSessionId)
+        requestScrollToBottom(scrollSessionId, { force: true })
       }}
       style={{
         bottom: 'calc(var(--composer-measured-height) + 1rem)'

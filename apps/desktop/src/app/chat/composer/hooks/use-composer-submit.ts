@@ -9,6 +9,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
+import { $caduceusChatFollow } from '@/store/caduceus-chat-follow'
 import { hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
@@ -28,6 +29,7 @@ import { answerParkedCard, skipParkedCards, yieldParkedCardsToMessage } from '@/
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
 import { hasBlockingPromptRequest } from '@/store/prompts'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
+import { requestScrollToBottom } from '@/store/thread-scroll'
 
 import { interruptAttachment } from '../busy-submit-state'
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
@@ -699,6 +701,17 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
+  const followSubmittedPrompt = () => {
+    const prefs = $caduceusChatFollow.get()
+
+    if (!prefs.followOnSend && !prefs.alwaysFollowLatest) {
+      return
+    }
+
+    const scrollTargetId = sessionId ?? surfaceId
+    requestScrollToBottom(scrollTargetId, { animation: 'instant', force: true })
+  }
+
   const sendDraftNow = (text: string, interruptTurn = false) => {
     const submittedAttachments = cloneAttachments(attachments)
     const retry = takeDraftRetry?.(text, submittedAttachments)
@@ -715,6 +728,8 @@ export function useComposerSubmit({
     } else {
       sendOrHold(text, submittedAttachments, retry)
     }
+
+    followSubmittedPrompt()
   }
 
   // A typed `/queue <prompt>` with attachments is the queue action on `<prompt>`: behind a running
@@ -779,6 +794,7 @@ export function useComposerSubmit({
 
     triggerHaptic('submit')
     clearDraft()
+    followSubmittedPrompt()
 
     const submittedScope = activeQueueSessionKeyRef.current
 
