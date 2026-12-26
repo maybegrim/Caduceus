@@ -539,17 +539,29 @@ function useThreadSessionScrollId(sessionId: string | null): string | null {
   return sessionId ?? surfaceId
 }
 
+function syncStickBottomState(state: StickToBottomInstance['state'], pinnedScrollTop?: number): void {
+  state.escapedFromLock = false
+  state.isAtBottom = true
+
+  if (pinnedScrollTop !== undefined) {
+    state.ignoreScrollToTop = pinnedScrollTop
+    state.lastScrollTop = pinnedScrollTop
+  }
+}
+
+type CommitBottomLock = (options?: { persist?: boolean; syncDom?: boolean }) => void
+
 function useThreadJumpStarter({
+  commitBottomLock,
   hold,
   jumpRestoreRef,
-  liveScrollStateRef,
   scrollRef,
   scrollToBottomUnlessSelecting,
   stick
 }: {
+  commitBottomLock: CommitBottomLock
   hold: ReaderHold
   jumpRestoreRef: React.MutableRefObject<((animation: Animation) => unknown) | null>
-  liveScrollStateRef: React.MutableRefObject<ThreadScrollState>
   scrollRef: RefObject<HTMLElement | null>
   scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
   stick: Pick<StickToBottomInstance, 'scrollToBottom' | 'state'>
@@ -578,18 +590,16 @@ function useThreadJumpStarter({
         smoothJumpRef.current = token
       }
 
-      hold.set(false)
-      liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+      // Unconditionally clear stale restore anchors, re-arm bottom intent, and
+      // persist bottom before invoking jumpRestoreRef / scrollToBottom. Do NOT
+      // syncDom before a smooth jump so the spring still animates from readingTop.
+      commitBottomLock({ persist: true })
       const result = jumpRestoreRef.current
         ? jumpRestoreRef.current(animation)
         : scrollToBottomUnlessSelecting({ animation })
 
       if (instant) {
-        const node = scrollRef.current
-
-        if (node && !hasTranscriptTextSelection(node)) {
-          node.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, node)
-        }
+        commitBottomLock({ persist: true, syncDom: true })
 
         return
       }
@@ -608,8 +618,7 @@ function useThreadJumpStarter({
         }
 
         smoothJumpRef.current = 0
-        hold.set(false)
-        liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+        commitBottomLock({ persist: true })
 
         const node = scrollRef.current
 
@@ -618,12 +627,12 @@ function useThreadJumpStarter({
           !hasTranscriptTextSelection(node) &&
           (node.scrollHeight - node.clientHeight - node.scrollTop > 1 || !stick.state.isAtBottom)
         ) {
-          node.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, node)
+          commitBottomLock({ persist: true, syncDom: true })
           void stick.scrollToBottom('instant')
         }
       })
     },
-    [hold, jumpRestoreRef, liveScrollStateRef, scrollRef, scrollToBottomUnlessSelecting, stick]
+    [commitBottomLock, hold, jumpRestoreRef, scrollRef, scrollToBottomUnlessSelecting, stick]
   )
 
   return { smoothJumpRef, startJump }
@@ -686,7 +695,11 @@ function useThreadJumpToLatest({
   return requestJump
 }
 
-function useThreadEditHold(scrollRef: React.RefObject<HTMLElement | null>, stopScroll: () => void) {
+function useThreadEditHold(
+  scrollRef: React.RefObject<HTMLElement | null>,
+  stopScroll: () => void,
+  onBeginEdit?: () => void
+) {
   const endEditHold = useCallback(() => {
     scrollRef.current?.removeAttribute('data-editing')
   }, [scrollRef])
@@ -700,10 +713,11 @@ function useThreadEditHold(scrollRef: React.RefObject<HTMLElement | null>, stopS
       return
     }
 
+    onBeginEdit?.()
     endEditHold()
     stopScroll()
     el.setAttribute('data-editing', 'true')
-  }, [endEditHold, scrollRef, stopScroll])
+  }, [endEditHold, onBeginEdit, scrollRef, stopScroll])
 
   useEffect(() => onThreadEditOpen(beginEditHold), [beginEditHold])
   useEffect(() => onThreadEditClose(endEditHold), [endEditHold])
@@ -784,7 +798,7 @@ function useThreadScrollStorageKey(sessionKey: string | null | undefined, scroll
 function useThreadRunStartSnap(
   alwaysFollowRef: RefObject<boolean>,
   cancelRestoreRef: RefObject<(() => void) | null>,
-  hold: ReaderHold,
+  commitBottomLock: CommitBottomLock,
   scrollRef: RefObject<HTMLElement | null>,
   scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
 ): void {
@@ -793,7 +807,7 @@ function useThreadRunStartSnap(
     const el = scrollRef.current
 
     if (el && (alwaysFollowRef.current || shouldSnapOnRunStart(el.scrollHeight - el.scrollTop - el.clientHeight))) {
-      hold.set(false)
+      commitBottomLock({ persist: true })
       scrollToBottomUnlessSelecting('instant')
     }
   })
@@ -803,12 +817,14 @@ function isScrollbackReleaseBusy(
   loadSettledRef: RefObject<boolean>,
   restoreFromBottomRef: RefObject<unknown>,
   windowRequestRef: RefObject<unknown>,
-  scrollRef: RefObject<HTMLElement | null>
+  scrollRef: RefObject<HTMLElement | null>,
+  smoothJumpRef: RefObject<number>
 ): boolean {
   return (
     !loadSettledRef.current ||
     restoreFromBottomRef.current != null ||
     windowRequestRef.current != null ||
+    smoothJumpRef.current > 0 ||
     hasTranscriptTextSelection(scrollRef.current)
   )
 }
@@ -918,10 +934,56 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const chatFollowPrefs = useStore($caduceusChatFollow)
   const alwaysFollowRef = useRef(chatFollowPrefs.alwaysFollowLatest)
   alwaysFollowRef.current = chatFollowPrefs.alwaysFollowLatest
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
+  const scrollStorageKey = useThreadScrollStorageKey(sessionKey, scrollProfile)
+  const scrollStorageKeyRef = useRef(scrollStorageKey)
+  scrollStorageKeyRef.current = scrollStorageKey
+  const restoredStorageKeyRef = useRef(scrollStorageKey)
+  // Key the restore loop has already applied to the current transcript — the
+  // record gate: an instance records only the state it actually showed under
+  // its own key (an empty-transcript instance still holds the PREVIOUS
+  // session's live state and must not file it under the new key).
+  const restoredContentKeyRef = useRef<string | null | undefined>(undefined)
+  const bottomPinnedSessionRef = useRef<{ sessionId: string | null; sessionKey: string | null | undefined } | null>(
+    null
+  )
+
+  const clearBottomLock = useCallback(() => {
+    bottomPinnedSessionRef.current = null
+  }, [])
+
+  const commitBottomLock = useCallback<CommitBottomLock>(
+    options => {
+      hold.set(false)
+      liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+      loadTargetRef.current = THREAD_SCROLL_BOTTOM
+      loadSettledRef.current = true
+      restoreFromBottomRef.current = null
+      anchorHeightRef.current = null
+      bottomPinnedSessionRef.current = { sessionId: sessionIdRef.current, sessionKey }
+
+      const node = scrollRef.current
+
+      if (options?.syncDom && node && !node.hasAttribute('data-editing') && !hasTranscriptTextSelection(node)) {
+        const targetTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, node)
+        node.scrollTop = targetTop
+        syncStickBottomState(stick.state, node.scrollTop)
+      } else {
+        syncStickBottomState(stick.state)
+      }
+
+      if (options?.persist !== false && sessionKey && restoredContentKeyRef.current === sessionKey) {
+        saveThreadScrollPosition(sessionKey, THREAD_SCROLL_BOTTOM, scrollStorageKeyRef.current)
+      }
+    },
+    [hold, scrollRef, sessionKey, stick.state]
+  )
+
   const { smoothJumpRef, startJump } = useThreadJumpStarter({
+    commitBottomLock,
     hold,
     jumpRestoreRef,
-    liveScrollStateRef,
     scrollRef,
     scrollToBottomUnlessSelecting,
     stick
@@ -1097,23 +1159,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     scrollSessionId,
     scrollToBottomUnlessSelecting
   })
-  useThreadEditHold(scrollRef, stopScroll)
-  useThreadRunStartSnap(alwaysFollowRef, cancelRestoreRef, hold, scrollRef, scrollToBottomUnlessSelecting)
-
-  // Live scroll state of the CURRENT session, updated on every scroll event
-  // AND on content height changes (ResizeObserver). The RO leg is what keeps
-  // the recorded distance-from-bottom honest: async relayout (images,
-  // highlight, the budget backfill) changes scrollHeight WITHOUT a scroll
-  // event, so a scroll-only cache records a stale offset (the gap #70478's
-  // review threads flagged). Both legs write stateFromMetrics(el).
-  const scrollStorageKey = useThreadScrollStorageKey(sessionKey, scrollProfile)
-  const restoredStorageKeyRef = useRef(scrollStorageKey)
-
-  // Key the restore loop has already applied to the current transcript — the
-  // record gate: an instance records only the state it actually showed under
-  // its own key (an empty-transcript instance still holds the PREVIOUS
-  // session's live state and must not file it under the new key).
-  const restoredContentKeyRef = useRef<string | null | undefined>(undefined)
+  useThreadEditHold(scrollRef, stopScroll, clearBottomLock)
+  useThreadRunStartSnap(alwaysFollowRef, cancelRestoreRef, commitBottomLock, scrollRef, scrollToBottomUnlessSelecting)
 
   useThreadResizePin({
     alwaysFollowRef,
@@ -1124,6 +1171,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     isSelecting: hasTranscriptTextSelection,
     liveScrollStateRef,
     loadSettledRef,
+    onEscapeBottom: clearBottomLock,
+    onRelockBottom: useCallback(() => commitBottomLock({ persist: true }), [commitBottomLock]),
     paneVisible,
     smoothJumpRef,
     stick
@@ -1150,10 +1199,17 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       return
     }
 
-    hold.set(false)
-    liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+    commitBottomLock({ persist: true })
     requestToLatest({ animation: 'instant' })
-  }, [chatFollowPrefs.alwaysFollowLatest, hold, isHistorical, paneVisible, requestToLatest, scrollRef, structuralSignature])
+  }, [
+    chatFollowPrefs.alwaysFollowLatest,
+    commitBottomLock,
+    isHistorical,
+    paneVisible,
+    requestToLatest,
+    scrollRef,
+    structuralSignature
+  ])
 
   // Persist the live position on app close, so a reading position survives a
   // quit without a session switch (the switch cleanup below only runs on
@@ -1266,8 +1322,26 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       return record
     }
 
+    const pinned = bottomPinnedSessionRef.current
+    const matchesPinnedSession =
+      pinned !== null &&
+      ((sessionKey != null && pinned.sessionKey === sessionKey) ||
+        (sessionIdRef.current != null && pinned.sessionId === sessionIdRef.current))
+
+    if (pinned !== null && !matchesPinnedSession) {
+      bottomPinnedSessionRef.current = null
+    }
+
     const remembered = sessionKey ? getThreadScrollPosition(sessionKey, storageKey) : undefined
-    let target: ThreadScrollState = alwaysFollowRef.current ? THREAD_SCROLL_BOTTOM : (remembered ?? THREAD_SCROLL_BOTTOM)
+    let target: ThreadScrollState =
+      alwaysFollowRef.current || matchesPinnedSession ? THREAD_SCROLL_BOTTOM : (remembered ?? THREAD_SCROLL_BOTTOM)
+
+    if (matchesPinnedSession && sessionKey) {
+      bottomPinnedSessionRef.current = { sessionId: sessionIdRef.current, sessionKey }
+      saveThreadScrollPosition(sessionKey, THREAD_SCROLL_BOTTOM, storageKey)
+    } else if (target.kind === 'offset') {
+      bottomPinnedSessionRef.current = null
+    }
 
     // The previous session's parting state must not leak into this one: from
     // here every scroll/RO event describes the restored session.
@@ -1450,16 +1524,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 
-    cancelRestoreRef.current =
-      target.kind === 'offset'
-        ? cancelRestore
-        : () => {
-            restoreActive = false
-            resizeObserver.disconnect()
-            // Streaming / timeline reveal took the transcript over. The mask
-            // existed to hide this restore; it must not outlive it.
-            releaseSwitching()
-          }
+    const cancelBottomRestore = () => {
+      restoreActive = false
+      resizeObserver.disconnect()
+      // Streaming / timeline reveal took the transcript over. The mask
+      // existed to hide this restore; it must not outlive it.
+      releaseSwitching()
+    }
+
+    cancelRestoreRef.current = target.kind === 'offset' ? cancelRestore : cancelBottomRestore
 
     const onWheel = (event: WheelEvent) => {
       resizeObserver.disconnect()
@@ -1469,6 +1542,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // ask use-stick-to-bottom to re-pin while its delayed scroll handler
       // still considers the thread locked.
       if (event.deltaY < 0) {
+        clearBottomLock()
+
         if (smoothJumpRef.current > 0) {
           smoothJumpRef.current = 0
         }
@@ -1483,15 +1558,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     // While the spring writes scrollTop, the browser reports each downward step
     // as a scroll event. That is our animation, not the user; cancelling restore
-    // on frame 1 would drop resize protection for the rest of the jump. An
-    // upward move is a genuine takeover (wheel/touch/key/scrollbar) and still
-    // cancels — the library's own scroll handler stops the animation too.
-    let lastObservedScrollTop = el.scrollTop
-
+    // on frame 1 would drop resize protection for the rest of the jump. User
+    // takeovers already cancel via wheel/pointer/touch/key listeners below, so
+    // a mid-jump content shrink must not abort restore either.
     const onScroll = () => {
       const nextScrollTop = el.scrollTop
-      const previousScrollTop = lastObservedScrollTop
-      lastObservedScrollTop = nextScrollTop
 
       if (!restoreActive || ownScrollTop === null) {
         return
@@ -1509,7 +1580,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         return
       }
 
-      if (smoothJumpRef.current > 0 && nextScrollTop >= previousScrollTop) {
+      if (smoothJumpRef.current > 0) {
         return
       }
 
@@ -1518,6 +1589,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     const onPointerDown = () => {
       if (smoothJumpRef.current > 0) {
+        clearBottomLock()
         smoothJumpRef.current = 0
         stopScroll()
       }
@@ -1530,6 +1602,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         return
       }
 
+      clearBottomLock()
       smoothJumpRef.current = 0
       stopScroll()
       cancelRestore()
@@ -1537,6 +1610,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (smoothJumpRef.current > 0 && SMOOTH_JUMP_TAKEOVER_KEYS[event.key]) {
+        clearBottomLock()
         smoothJumpRef.current = 0
         stopScroll()
       }
@@ -1549,9 +1623,17 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // A jump replaces reading intent, including an in-flight prepend anchor.
       // Re-arm resize protection: deferred markdown may grow after this click.
       target = THREAD_SCROLL_BOTTOM
+      loadTargetRef.current = THREAD_SCROLL_BOTTOM
       restoreFromBottomRef.current = null
-      liveScrollStateRef.current = target
+      anchorHeightRef.current = null
+      liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+      bottomPinnedSessionRef.current = { sessionId: sessionIdRef.current, sessionKey }
+      cancelRestoreRef.current = cancelBottomRestore
       restoreActive = true
+
+      if (sessionKey && restoredContentKeyRef.current === sessionKey) {
+        saveThreadScrollPosition(sessionKey, THREAD_SCROLL_BOTTOM, storageKey)
+      }
 
       const instant = animation === 'instant'
 
@@ -1715,13 +1797,24 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       return
     }
 
+    clearBottomLock()
+
     if (action === 'window') {
       void growWindow()
     } else {
       anchorBeforePrepend()
       setRenderBudget(budget => growBudget(budget, paneBudget))
     }
-  }, [anchorBeforePrepend, growBudget, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
+  }, [
+    anchorBeforePrepend,
+    clearBottomLock,
+    growBudget,
+    growWindow,
+    hiddenCount,
+    olderAvailable,
+    paneBudget,
+    setRenderBudget
+  ])
 
   const { showNewer } = useTranscriptEdgePaging({
     scrollRef,
@@ -1752,15 +1845,82 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     sessionKey,
     revealBudget: budget => setRenderBudget(current => Math.max(current, budget)),
     prepare: () => {
+      clearBottomLock()
       cancelRestoreRef.current?.()
       applyRestoreRef.current = null
       restoreFromBottomRef.current = null
+      anchorHeightRef.current = null
       loadSettledRef.current = true
       stopScroll()
     }
   })
 
+  // Turn completion (isRunning: true -> false) can settle final message rows,
+  // mount the action footer, and fold intermediate tool/thought rows via
+  // TurnWorkFold. Re-pin immediately and once more after layout settles so a
+  // bottom-locked reader never jumps back up or loses follow on turn end.
+  const prevRunStateRef = useRef({ isRunning, sessionKey })
   useLayoutEffect(() => {
+    const prev = prevRunStateRef.current
+    prevRunStateRef.current = { isRunning, sessionKey }
+    const finishedTurn = prev.sessionKey === sessionKey && prev.isRunning && !isRunning
+
+    if (!finishedTurn || !paneVisible || isHistorical) {
+      return
+    }
+
+    if (!alwaysFollowRef.current && (hold.active || liveScrollStateRef.current.kind !== 'bottom')) {
+      return
+    }
+
+    restoreFromBottomRef.current = null
+    anchorHeightRef.current = null
+    loadTargetRef.current = THREAD_SCROLL_BOTTOM
+
+    if (smoothJumpRef.current > 0) {
+      return
+    }
+
+    commitBottomLock({ persist: true, syncDom: true })
+
+    const raf = requestAnimationFrame(() => {
+      if (
+        paneVisible &&
+        !isHistorical &&
+        (alwaysFollowRef.current || (!hold.active && liveScrollStateRef.current.kind === 'bottom')) &&
+        smoothJumpRef.current === 0
+      ) {
+        commitBottomLock({ persist: true, syncDom: true })
+        void scrollToBottomUnlessSelecting('instant')
+      }
+    })
+
+    return () => cancelAnimationFrame(raf)
+  }, [
+    commitBottomLock,
+    hold,
+    isHistorical,
+    isRunning,
+    paneVisible,
+    scrollRef,
+    scrollToBottomUnlessSelecting,
+    sessionKey,
+    smoothJumpRef
+  ])
+
+  useLayoutEffect(() => {
+    if (smoothJumpRef.current > 0) {
+      restoreFromBottomRef.current = null
+      anchorHeightRef.current = null
+      windowCommitRef.current = null
+
+      return
+    }
+
+    if (!hold.active && liveScrollStateRef.current.kind === 'bottom' && loadSettledRef.current) {
+      loadTargetRef.current = THREAD_SCROLL_BOTTOM
+    }
+
     const el = scrollRef.current
     const restoreFromBottom = prependLandingFromBottom(
       restoreFromBottomRef.current,
@@ -1788,12 +1948,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     ) {
       el.scrollTop = el.scrollHeight - restoreFromBottom
       restoreFromBottomRef.current = null
+      anchorHeightRef.current = null
       // Consuming a parked offset (clamped-exit) means the view just landed at
       // its real reading position — the load is settled from here on.
       loadSettledRef.current = true
     }
     // renderBudget covers DOM pages; groups.length covers store-window expands.
-  }, [scrollRef, renderBudget, structuralSignature, paneVisible])
+  }, [hold, scrollRef, renderBudget, smoothJumpRef, structuralSignature, paneVisible])
 
   // Regrow toward a parked reading offset through the existing paging path.
   // Keep its target intact until reachable; exhaustion releases it at the
@@ -1881,7 +2042,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const followingBottom = isAtBottom && !isHistorical
   const promptEdgeRef = useRef<HTMLDivElement>(null)
   const wheelShieldRef = useRef<HTMLDivElement>(null)
-  const releaseBusy = () => isScrollbackReleaseBusy(loadSettledRef, restoreFromBottomRef, windowRequestRef, scrollRef)
+  const releaseBusy = () =>
+    isScrollbackReleaseBusy(loadSettledRef, restoreFromBottomRef, windowRequestRef, scrollRef, smoothJumpRef)
   useScrollbackRelease({ followingBottom, isBusy: releaseBusy, paneBudget, paneVisible, renderBudget, setRenderBudget })
   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
   useStickyPromptClip({ contentRef, edgeRef: promptEdgeRef, scrollRef, paneVisible, rows })

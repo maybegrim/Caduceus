@@ -16,7 +16,7 @@ import type { ReaderHold } from './use-reader-hold'
 
 interface ResizePinContext {
   isSelecting: (el: HTMLElement) => boolean
-  running: boolean
+  running?: boolean
   settledLive: boolean
 }
 
@@ -39,9 +39,10 @@ export function resizeShouldPinBottom(
   el: HTMLElement,
   previous: ThreadScrollRestoreResizeMetrics,
   next: ThreadScrollRestoreResizeMetrics,
-  { isSelecting, running, settledLive }: ResizePinContext
+  { isSelecting, settledLive }: ResizePinContext
 ): boolean {
-  const grew = running && shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previous, next)
+  const grew =
+    settledLive && shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previous, next)
 
   const shrank =
     settledLive && previous.clientHeight > 0 && next.clientHeight > 0 && next.clientHeight < previous.clientHeight
@@ -101,6 +102,46 @@ export function shouldAbsorbViewportGrowClamp(
   )
 }
 
+export function shouldAbsorbBottomClamp(
+  el: HTMLElement,
+  previous: ThreadScrollRestoreResizeMetrics,
+  next: ThreadScrollRestoreResizeMetrics,
+  {
+    isSelecting,
+    jumping = false,
+    liveScrollState,
+    settledLive,
+    stickState
+  }: {
+    isSelecting: (el: HTMLElement) => boolean
+    jumping?: boolean
+    liveScrollState: ThreadScrollState
+    settledLive: boolean
+    stickState: StickToBottomState
+  }
+): boolean {
+  const previousMaxTop = Math.max(0, previous.scrollHeight - previous.clientHeight)
+  const nextMaxTop = Math.max(0, next.scrollHeight - next.clientHeight)
+
+  if (
+    !settledLive ||
+    previous.clientHeight <= 0 ||
+    next.clientHeight <= 0 ||
+    nextMaxTop >= previousMaxTop ||
+    el.hasAttribute('data-editing') ||
+    isSelecting(el)
+  ) {
+    return false
+  }
+
+  return (
+    jumping ||
+    (liveScrollState.kind === 'bottom' &&
+      stickState.isAtBottom &&
+      threadScrollStateFromMetrics({ ...next, scrollTop: el.scrollTop }).kind === 'bottom')
+  )
+}
+
 export interface UseThreadResizePinOptions {
   alwaysFollowRef?: RefObject<boolean>
   clearanceRef: RefObject<HTMLDivElement | null>
@@ -110,6 +151,8 @@ export interface UseThreadResizePinOptions {
   isSelecting: (el: HTMLElement) => boolean
   liveScrollStateRef: RefObject<ThreadScrollState>
   loadSettledRef: RefObject<boolean>
+  onEscapeBottom?: () => void
+  onRelockBottom?: () => void
   paneVisible: boolean
   smoothJumpRef?: RefObject<number>
   stick: Pick<StickToBottomInstance, 'contentRef' | 'scrollRef' | 'scrollToBottom' | 'state'>
@@ -136,6 +179,8 @@ export function useThreadResizePin({
   isSelecting,
   liveScrollStateRef,
   loadSettledRef,
+  onEscapeBottom,
+  onRelockBottom,
   paneVisible,
   smoothJumpRef,
   stick
@@ -232,9 +277,11 @@ export function useThreadResizePin({
         if (top < lastTop && !atEnd && !layoutRounding && !maxTopClamp && !isJumping()) {
           heldByDraft = false
           hold.set(true)
+          onEscapeBottom?.()
         } else if (hold.active && atEnd && top > lastTop) {
           heldByDraft = false
           hold.set(false)
+          onRelockBottom?.()
           void scrollToBottom('instant')
         }
       }
@@ -254,16 +301,17 @@ export function useThreadResizePin({
       }
 
       // Order B: browser fired the clamped `scroll` event BEFORE ResizeObserver
-      // when the viewport grew back (e.g. a Portal status row disappeared).
+      // when the viewport grew back or content shrank (e.g. TurnWorkFold collapse).
       if (
-        shouldAbsorbViewportGrowClamp(el, previousResizeMetrics, nextResizeMetrics, {
+        shouldAbsorbBottomClamp(el, previousResizeMetrics, nextResizeMetrics, {
           isSelecting,
+          jumping: isJumping(),
           liveScrollState: liveScrollStateRef.current,
           settledLive: loadSettledRef.current && !isHistorical,
           stickState
         })
       ) {
-        absorbScrollBeforeResize(-(nextResizeMetrics.clientHeight - previousResizeMetrics.clientHeight))
+        absorbScrollBeforeResize(-(previousMaxTop - nextMaxTop))
       }
 
       previousResizeMetrics = nextResizeMetrics
@@ -317,11 +365,13 @@ export function useThreadResizePin({
       }
 
       // Order A: ResizeObserver fired BEFORE the browser's clamped `scroll`
-      // event when the viewport grew back. Tell use-stick-to-bottom to ignore
-      // this exact downward clamp so its delayed handleScroll does not escape.
+      // event when the viewport grew back or content shrank (e.g. TurnWorkFold
+      // collapse). Tell use-stick-to-bottom to ignore this exact downward clamp
+      // so its delayed handleScroll does not escape.
       if (
-        shouldAbsorbViewportGrowClamp(el, previousResizeMetrics, nextResizeMetrics, {
+        shouldAbsorbBottomClamp(el, previousResizeMetrics, nextResizeMetrics, {
           isSelecting,
+          jumping: isJumping(),
           liveScrollState: liveScrollStateRef.current,
           settledLive,
           stickState
@@ -332,6 +382,22 @@ export function useThreadResizePin({
         stickState.ignoreScrollToTop = el.scrollTop
         stickState.lastScrollTop = el.scrollTop
         ownPinnedScrollTop = null
+      }
+
+      // A draft-only clearance hold releases as soon as real transcript rows grow.
+      if (
+        heldByDraft &&
+        hold.active &&
+        settledLive &&
+        !isJumping() &&
+        !el.hasAttribute('data-editing') &&
+        !isSelecting(el) &&
+        shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previousResizeMetrics, nextResizeMetrics)
+      ) {
+        heldByDraft = false
+        hold.set(false)
+        liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+        onRelockBottom?.()
       }
 
       // Extra space under the last row belongs to the draft, not the
@@ -360,6 +426,7 @@ export function useThreadResizePin({
         } else if (hold.active && (gap <= 1 || (heldByDraft && nextResizeMetrics.clearanceHeight <= draftBaseClearance + 1))) {
           heldByDraft = false
           hold.set(false)
+          onRelockBottom?.()
           const beforeWrite = el.scrollTop
           el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
@@ -368,6 +435,28 @@ export function useThreadResizePin({
           }
 
           void scrollToBottom('instant')
+        }
+      }
+
+      const previousMaxTop = Math.max(0, previousResizeMetrics.scrollHeight - previousResizeMetrics.clientHeight)
+      const nextMaxTop = Math.max(0, nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight)
+
+      if (
+        !hold.active &&
+        !isJumping() &&
+        liveScrollStateRef.current.kind === 'bottom' &&
+        settledLive &&
+        !el.hasAttribute('data-editing') &&
+        !isSelecting(el) &&
+        nextMaxTop < previousMaxTop &&
+        el.scrollTop < nextMaxTop &&
+        threadScrollStateFromMetrics({ ...previousResizeMetrics, scrollTop: el.scrollTop }).kind === 'bottom'
+      ) {
+        const beforeWrite = el.scrollTop
+        el.scrollTop = nextMaxTop
+
+        if (el.scrollTop !== beforeWrite) {
+          ownPinnedScrollTop = el.scrollTop
         }
       }
 
@@ -391,6 +480,10 @@ export function useThreadResizePin({
 
         if (el.scrollTop !== beforeWrite) {
           ownPinnedScrollTop = el.scrollTop
+        }
+
+        if (!stickState.isAtBottom) {
+          void scrollToBottom('instant')
         }
       }
 
@@ -420,6 +513,8 @@ export function useThreadResizePin({
     isSelecting,
     liveScrollStateRef,
     loadSettledRef,
+    onEscapeBottom,
+    onRelockBottom,
     paneVisible,
     scrollRef,
     scrollToBottom,

@@ -1,5 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { type GetTargetScrollTop, useStickToBottom } from 'use-stick-to-bottom'
+import { type GetTargetScrollTop, type StickToBottomInstance, useStickToBottom } from 'use-stick-to-bottom'
+
+function clearStickEscape(state: StickToBottomInstance['state']): void {
+  state.escapedFromLock = false
+}
 
 // The stick library also reports “at bottom” within 70px and re-locks on
 // shrink. Neither means a reader has returned to the end. Gate its target
@@ -53,9 +57,11 @@ export function useReaderHold(
         return undefined
       }
 
+      clearStickEscape(stick.state)
+
       return scrollToBottom(...args)
     },
-    [hasTranscriptTextSelection, hold, scrollRef, scrollToBottom]
+    [hasTranscriptTextSelection, hold, scrollRef, scrollToBottom, stick.state]
   )
 
   return { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting }

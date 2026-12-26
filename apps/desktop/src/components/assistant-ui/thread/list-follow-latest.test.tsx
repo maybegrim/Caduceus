@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rescopeConnectionScopedStores } from '@/lib/connection-scoped'
 import { resetCaduceusChatFollow, setCaduceusChatFollow } from '@/store/caduceus-chat-follow'
 import { setActiveProfile } from '@/store/profile'
-import { requestScrollToBottom, saveThreadScrollPosition } from '@/store/thread-scroll'
+import {
+  getThreadScrollPosition,
+  requestScrollToBottom,
+  saveThreadScrollPosition,
+  threadScrollStorageKey
+} from '@/store/thread-scroll'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
@@ -166,12 +171,14 @@ function ScrollHarness({
   clampToComposer = false,
   isRunning = false,
   messages,
+  scrollProfile,
   sessionId = null,
   sessionKey
 }: {
   clampToComposer?: boolean
   isRunning?: boolean
   messages: ThreadMessage[]
+  scrollProfile?: string
   sessionId?: string | null
   sessionKey: string | null
 }) {
@@ -183,7 +190,12 @@ function ScrollHarness({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <Thread clampToComposer={clampToComposer} sessionId={sessionId} sessionKey={sessionKey} />
+      <Thread
+        clampToComposer={clampToComposer}
+        scrollProfile={scrollProfile}
+        sessionId={sessionId}
+        sessionKey={sessionKey}
+      />
     </AssistantRuntimeProvider>
   )
 }
@@ -335,5 +347,184 @@ describe('chat follow-latest and scroll-to-bottom fixes', () => {
     await settleScroll(10)
 
     expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+  })
+
+  it('stays pinned at bottom after jumping during streaming when the turn completes and folds tool rows', async () => {
+    saveThreadScrollPosition('turn-end-jump', { fromBottom: 1200, kind: 'offset' })
+
+    const { container, rerender } = render(
+      <ScrollHarness
+        isRunning
+        messages={sessionMessages('turn-end-jump', 1)}
+        sessionId="sess-turn-end"
+        sessionKey="turn-end-jump"
+      />
+    )
+    await settleScroll(10)
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H - 1200)
+
+    // Press Jump-to-Bottom while streaming.
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    try {
+      act(() => requestScrollToBottom('sess-turn-end', { force: true }))
+      await settleScroll(10)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+
+      // Streaming grows the transcript.
+      viewportScrollHeight = SCROLL_H + 800
+      fireResizeOf(content, viewportScrollHeight)
+      await settleScroll(5)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+
+      // Turn completes: isRunning flips true -> false, structuralSignature changes,
+      // and TurnWorkFold collapses intermediate tool rows (shrinking scrollHeight).
+      viewportScrollHeight = SCROLL_H + 200
+      vp.scrollTop = viewportScrollHeight - CLIENT_H
+      rerender(
+        <ScrollHarness
+          isRunning={false}
+          messages={sessionMessages('turn-end-jump', 2)}
+          sessionId="sess-turn-end"
+          sessionKey="turn-end-jump"
+        />
+      )
+      fireResizeOf(content, viewportScrollHeight)
+      await settleScroll(10)
+
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+      expect(vp.getAttribute('data-following')).toBe('true')
+      expect(getThreadScrollPosition('turn-end-jump')).toEqual({ kind: 'bottom' })
+    } finally {
+      window.document.documentElement.removeAttribute('data-renderer-animations-paused')
+    }
+  })
+
+  it('stays at bottom when scrollProfile and sessionKey resolve on turn completion after jumping', async () => {
+    const initialKey = threadScrollStorageKey('default')
+    const botKey = threadScrollStorageKey('bot-a')
+    saveThreadScrollPosition('rt-1', { fromBottom: 1100, kind: 'offset' }, initialKey)
+    saveThreadScrollPosition('stored-1', { fromBottom: 1100, kind: 'offset' }, botKey)
+
+    const { container, rerender } = render(
+      <ScrollHarness isRunning messages={sessionMessages('stored-1', 1)} sessionId="rt-1" sessionKey="rt-1" />
+    )
+    await settleScroll(10)
+    const vp = viewportEl(container)
+    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H - 1100)
+
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    try {
+      act(() => requestScrollToBottom('rt-1', { force: true }))
+      await settleScroll(10)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+
+      // Turn completes and resolves final scrollProfile + stored sessionKey for the same runtime sessionId.
+      rerender(
+        <ScrollHarness
+          isRunning={false}
+          messages={sessionMessages('stored-1', 2)}
+          scrollProfile="bot-a"
+          sessionId="rt-1"
+          sessionKey="stored-1"
+        />
+      )
+      await settleScroll(10)
+
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+      expect(getThreadScrollPosition('stored-1', botKey)).toEqual({ kind: 'bottom' })
+    } finally {
+      window.document.documentElement.removeAttribute('data-renderer-animations-paused')
+    }
+  })
+
+  it('releases draft clearance hold and follows when transcript grows and turn finishes', async () => {
+    const { container, rerender } = render(
+      <ScrollHarness
+        clampToComposer
+        isRunning
+        messages={sessionMessages('clearance-release', 1)}
+        sessionId="sess-clearance"
+        sessionKey="clearance-release"
+      />
+    )
+    await settleScroll(10)
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+    const initialBottom = vp.scrollTop
+    expect(initialBottom).toBe(SCROLL_H - CLIENT_H)
+
+    // Draft / overlay clearance grows while transcript height stays unchanged — viewport holds still.
+    clearanceHeight = 200
+    viewportScrollHeight = SCROLL_H + 80
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(5)
+    expect(vp.scrollTop).toBe(initialBottom)
+
+    // Real transcript grows while turn finishes — draft hold releases and pins to new bottom.
+    viewportScrollHeight = SCROLL_H + 580
+    fireResizeOf(content, viewportScrollHeight)
+    rerender(
+      <ScrollHarness
+        clampToComposer
+        isRunning={false}
+        messages={sessionMessages('clearance-release', 2)}
+        sessionId="sess-clearance"
+        sessionKey="clearance-release"
+      />
+    )
+    await settleScroll(10)
+
+    expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+    expect(vp.getAttribute('data-following')).toBe('true')
+  })
+
+  it('respects explicit user scroll-up after jumping when the turn completes', async () => {
+    saveThreadScrollPosition('user-scroll-up', { fromBottom: 1000, kind: 'offset' })
+
+    const { container, rerender } = render(
+      <ScrollHarness
+        isRunning
+        messages={sessionMessages('user-scroll-up', 1)}
+        sessionId="sess-scroll-up"
+        sessionKey="user-scroll-up"
+      />
+    )
+    await settleScroll(10)
+    const vp = viewportEl(container)
+
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    try {
+      act(() => requestScrollToBottom('sess-scroll-up', { force: true }))
+      await settleScroll(10)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(viewportScrollHeight - CLIENT_H - 1)
+
+      // User explicitly scrolls back up while the bot is still responding.
+      const readerTop = viewportScrollHeight - CLIENT_H - 800
+      act(() => {
+        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
+        vp.scrollTop = readerTop
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(5)
+      expect(vp.scrollTop).toBe(readerTop)
+
+      // Turn completes — reader stays parked where they scrolled up.
+      rerender(
+        <ScrollHarness
+          isRunning={false}
+          messages={sessionMessages('user-scroll-up', 2)}
+          sessionId="sess-scroll-up"
+          sessionKey="user-scroll-up"
+        />
+      )
+      await settleScroll(10)
+
+      expect(vp.scrollTop).toBe(readerTop)
+      expect(vp.getAttribute('data-following')).toBe('false')
+    } finally {
+      window.document.documentElement.removeAttribute('data-renderer-animations-paused')
+    }
   })
 })
