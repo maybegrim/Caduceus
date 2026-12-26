@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "caduceus"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "bytes",
