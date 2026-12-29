@@ -53,6 +53,18 @@ describe('Caduceus Tauri browser-desktop-bridge wiring', () => {
     expect(installBrowserDesktopBridge()).toBe(true)
     await window.hermesDesktop.openExternal('https://github.com/maybegrim/Caduceus')
     expect(windowOpen).toHaveBeenCalledWith('https://github.com/maybegrim/Caduceus', '_blank', 'noopener,noreferrer')
+
+    windowOpen.mockClear()
+    const failingHost = vi.fn(async () => ({ detail: 'Forbidden: missing or invalid session token' }))
+    setHostGlobals({ openExternal: failingHost })
+    expect(installBrowserDesktopBridge()).toBe(true)
+    await window.hermesDesktop.openExternal('https://github.com/NousResearch/hermes-agent/releases')
+    expect(failingHost).toHaveBeenCalledTimes(1)
+    expect(windowOpen).toHaveBeenCalledWith(
+      'https://github.com/NousResearch/hermes-agent/releases',
+      '_blank',
+      'noopener,noreferrer'
+    )
   })
 
   it('routes revealLogs through __HERMESBOT_WINDOW__ when present', async () => {

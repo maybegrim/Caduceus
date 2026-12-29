@@ -14,7 +14,10 @@ import {
   $caduceusBackendUpdate,
   checkCaduceusAppUpdate,
   checkCaduceusBackendUpdate,
+  DEFAULT_BACKEND_RELEASE_URL,
+  DEFAULT_RELEASE_URL,
   installCaduceusAppUpdate,
+  openCaduceusExternalUrl,
   refreshCaduceusAppUpdateStatus,
   refreshCaduceusBackendUpdateStatus
 } from '@/store/caduceus-app-updates'
@@ -44,14 +47,6 @@ import { useSettingDeepLink } from './use-setting-deep-link'
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function openExternalUrl(url: string): void {
-  if (window.hermesDesktop?.openExternal) {
-    void window.hermesDesktop.openExternal(url)
-  } else {
-    window.open(url, '_blank', 'noopener,noreferrer')
-  }
 }
 
 function HermesBackendReleaseNotice(): ReactElement | null {
@@ -87,7 +82,10 @@ function HermesBackendReleaseNotice(): ReactElement | null {
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <Button onClick={() => openExternalUrl(backendRelease.releaseUrl)} size="sm">
+        <Button
+          onClick={() => void openCaduceusExternalUrl(backendRelease.releaseUrl, DEFAULT_BACKEND_RELEASE_URL)}
+          size="sm"
+        >
           <ExternalLink className="size-3" />
           Download Release
         </Button>
@@ -211,12 +209,10 @@ function CaduceusFrontendCard(): ReactElement {
 
         <Button asChild className="ml-auto" size="sm" variant="text">
           <a
-            href={appUpdate.releaseUrl}
+            href={appUpdate.releaseUrl || DEFAULT_RELEASE_URL}
             onClick={event => {
-              if (window.hermesDesktop?.openExternal) {
-                event.preventDefault()
-                void window.hermesDesktop.openExternal(appUpdate.releaseUrl)
-              }
+              event.preventDefault()
+              void openCaduceusExternalUrl(appUpdate.releaseUrl, DEFAULT_RELEASE_URL)
             }}
             rel="noreferrer"
             target="_blank"

@@ -12,6 +12,7 @@ import {
   DEFAULT_CADUCEUS_APP_UPDATE,
   DEFAULT_CADUCEUS_BACKEND_UPDATE,
   installCaduceusAppUpdate,
+  openCaduceusExternalUrl,
   refreshCaduceusAppUpdateStatus,
   refreshCaduceusBackendUpdateStatus
 } from '@/store/caduceus-app-updates'
@@ -55,6 +56,8 @@ vi.mock('@/store/caduceus-app-updates', async () => {
   }
 
   return {
+    DEFAULT_RELEASE_URL: defaults.releaseUrl,
+    DEFAULT_BACKEND_RELEASE_URL: backendDefaults.releaseUrl,
     DEFAULT_CADUCEUS_APP_UPDATE: defaults,
     DEFAULT_CADUCEUS_BACKEND_UPDATE: backendDefaults,
     $caduceusAppUpdate: atom(defaults),
@@ -62,6 +65,7 @@ vi.mock('@/store/caduceus-app-updates', async () => {
     checkCaduceusAppUpdate: vi.fn().mockResolvedValue(null),
     checkCaduceusBackendUpdate: vi.fn().mockResolvedValue(null),
     installCaduceusAppUpdate: vi.fn().mockResolvedValue(null),
+    openCaduceusExternalUrl: vi.fn().mockResolvedValue(true),
     refreshCaduceusAppUpdateStatus: vi.fn().mockResolvedValue(null),
     refreshCaduceusBackendUpdateStatus: vi.fn().mockResolvedValue(null)
   }
@@ -197,6 +201,12 @@ describe('AboutSettings (Caduceus Frontend + Hermes Backend updates)', (): void 
     expect(screen.getByText('Hermes Agent v1.0.8 is available')).toBeTruthy()
     expect(screen.getByText('v1.0.7 → v1.0.8')).toBeTruthy()
     expect(screen.getByText('Reliability fixes.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Download Release/i }))
+    expect(openCaduceusExternalUrl).toHaveBeenCalledWith(
+      'https://github.com/NousResearch/hermes-agent/releases',
+      'https://github.com/NousResearch/hermes-agent/releases'
+    )
 
     fireEvent.click(screen.getByRole('button', { name: /Check again/i }))
     expect(checkCaduceusBackendUpdate).toHaveBeenCalledTimes(1)

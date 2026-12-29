@@ -216,9 +216,15 @@ export function installBrowserDesktopBridge(): boolean {
 
       if (typeof hostWindow?.openExternal === 'function') {
         try {
-          await hostWindow.openExternal(target.url)
+          const result = await hostWindow.openExternal(target.url)
+          const failed =
+            result !== null &&
+            typeof result === 'object' &&
+            ('detail' in result || ('ok' in result && (result as { ok?: unknown }).ok === false))
 
-          return
+          if (!failed) {
+            return
+          }
         } catch {
         }
       }

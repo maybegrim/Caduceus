@@ -214,4 +214,56 @@ describe('CaduceusUpdatePopup', () => {
     expect($caduceusStaleRestartDismissed.get()).toBe(true)
     expect(screen.queryByText('Hermes Backend Restart Needed')).toBeNull()
   })
+
+  it('opens Download Update via Caduceus host endpoint with token and fallback URL without calling /api', async () => {
+    const win = window as unknown as {
+      __HERMESBOT_FRAMELESS__?: boolean
+      __HERMESBOT_SESSION_TOKEN__?: string
+    }
+    win.__HERMESBOT_FRAMELESS__ = true
+    win.__HERMESBOT_SESSION_TOKEN__ = 'open-ext-tok'
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    try {
+      $caduceusBackendUpdate.set({
+        ...DEFAULT_CADUCEUS_BACKEND_UPDATE,
+        currentVersion: '1.1.1',
+        latestVersion: '1.1.2',
+        releaseUrl: '',
+        state: 'available'
+      })
+      mountPopup()
+
+      fireEvent.click(screen.getByRole('button', { name: /Download Update/i }))
+
+      await vi.waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1)
+      })
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/__hermesbot/open-external',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ url: 'https://github.com/NousResearch/hermes-agent/releases' }),
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            'X-Hermes-Session-Token': 'open-ext-tok'
+          })
+        })
+      )
+      expect(
+        fetchSpy.mock.calls.every(call => !String(call[0]).startsWith('/api/'))
+      ).toBe(true)
+      expect(openSpy).not.toHaveBeenCalled()
+    } finally {
+      delete win.__HERMESBOT_FRAMELESS__
+      delete win.__HERMESBOT_SESSION_TOKEN__
+    }
+  })
 })

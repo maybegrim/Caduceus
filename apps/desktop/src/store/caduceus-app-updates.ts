@@ -57,8 +57,8 @@ export interface ResolvedBackendPopupUpdate {
   notes: string | null
 }
 
-const DEFAULT_RELEASE_URL = 'https://github.com/maybegrim/Caduceus/releases'
-const DEFAULT_BACKEND_RELEASE_URL = 'https://github.com/NousResearch/hermes-agent/releases'
+export const DEFAULT_RELEASE_URL = 'https://github.com/maybegrim/Caduceus/releases'
+export const DEFAULT_BACKEND_RELEASE_URL = 'https://github.com/NousResearch/hermes-agent/releases'
 export const CADUCEUS_UPDATE_DISMISSED_KEY = 'caduceus.dismissed-update-version.v1'
 export const CADUCEUS_BACKEND_UPDATE_DISMISSED_KEY = 'caduceus.dismissed-backend-update.v1'
 const BOOT_POLL_DELAYS_MS = [1500, 5000, 12000, 25000, 45000] as const
@@ -229,6 +229,76 @@ export function isCaduceusDesktopHost(): boolean {
   }
 
   return (window as unknown as { __HERMESBOT_FRAMELESS__?: boolean }).__HERMESBOT_FRAMELESS__ === true
+}
+
+function resolveSafeExternalUrl(raw: string | null | undefined, fallback?: string): string | null {
+  const candidates = [raw, fallback]
+
+  for (const candidate of candidates) {
+    const trimmed = (candidate ?? '').trim()
+
+    if (!trimmed) {
+      continue
+    }
+
+    try {
+      const parsed = new URL(trimmed)
+
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+        return parsed.toString()
+      }
+    } catch {
+    }
+  }
+
+  return null
+}
+
+export async function openCaduceusExternalUrl(
+  url: string | null | undefined,
+  fallbackUrl?: string
+): Promise<boolean> {
+  const targetUrl = resolveSafeExternalUrl(url, fallbackUrl)
+
+  if (!targetUrl) {
+    return false
+  }
+
+  if (isCaduceusDesktopHost()) {
+    try {
+      const response = await caduceusHostFetch('/__hermesbot/open-external', {
+        body: JSON.stringify({ url: targetUrl }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST'
+      })
+
+      if (response.ok) {
+        const body = (await response.json().catch(() => null)) as { ok?: unknown } | null
+
+        if (!body || body.ok !== false) {
+          return true
+        }
+      }
+    } catch {
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.hermesDesktop?.openExternal) {
+    try {
+      await window.hermesDesktop.openExternal(targetUrl)
+
+      return true
+    } catch {
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.open(targetUrl, '_blank', 'noopener,noreferrer')
+
+    return true
+  }
+
+  return false
 }
 
 function normalizeStatus(raw: Partial<CaduceusAppUpdateStatus> | null | undefined): CaduceusAppUpdateStatus {

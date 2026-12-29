@@ -15,22 +15,16 @@ import {
   $caduceusStaleRestartDismissed,
   $caduceusUpdateDismissedVersion,
   $caduceusUpdateInstallAttempted,
+  DEFAULT_BACKEND_RELEASE_URL,
   dismissCaduceusBackendUpdatePopup,
   dismissCaduceusStaleRestartPopup,
   dismissCaduceusUpdatePopup,
   installCaduceusAppUpdate,
+  openCaduceusExternalUrl,
   resolveBackendPopupUpdate,
   restartCaduceusGateway
 } from '@/store/caduceus-app-updates'
 import { $backendUpdateApply, $backendUpdateStatus, openUpdateOverlayFor } from '@/store/updates'
-
-function openExternalUrl(url: string): void {
-  if (window.hermesDesktop?.openExternal) {
-    void window.hermesDesktop.openExternal(url)
-  } else {
-    window.open(url, '_blank', 'noopener,noreferrer')
-  }
-}
 
 export function CaduceusUpdatePopup(): ReactElement | null {
   const navigate = useNavigate()
@@ -249,7 +243,7 @@ export function CaduceusUpdatePopup(): ReactElement | null {
             ) : (
               <Button
                 className="flex-1"
-                onClick={() => openExternalUrl(resolvedBackend.releaseUrl)}
+                onClick={() => void openCaduceusExternalUrl(resolvedBackend.releaseUrl, DEFAULT_BACKEND_RELEASE_URL)}
                 size="sm"
               >
                 <ExternalLink className="size-3" />
