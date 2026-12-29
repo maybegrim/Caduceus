@@ -42,6 +42,7 @@ import { startSimplifiedAgentSession } from './simplified-new-session-model'
 import { collectBotDeleteTargets, requestDeleteBot, requestDeleteBotThreads } from './portal/hermesbot-delete-dialog'
 import { isBotPinnedInSidebar } from './portal/hermesbot-pinned-bots'
 import {
+  $hermesBotActivePinnedKey,
   $hermesBotDraggingKey,
   $hermesBotNewAgentRequested,
   hasDraggedBotKey,
@@ -386,6 +387,7 @@ const HermesBotUnpinnedList = memo(function HermesBotUnpinnedList({
                   className="portal-agent-new"
                   onClick={event => {
                     event.stopPropagation()
+                    $hermesBotActivePinnedKey.set(null)
                     startSimplifiedAgentSession(agent)
                   }}
                   onPointerDown={event => event.stopPropagation()}
@@ -420,6 +422,8 @@ const HermesBotUnpinnedList = memo(function HermesBotUnpinnedList({
           <ContextMenuContent>
             <ContextMenuItem
               onSelect={() => {
+                $hermesBotActivePinnedKey.set(null)
+
                 if (botMode) {
                   void openRosterBot(bot, { label: agent.label })
                 } else {
@@ -429,7 +433,12 @@ const HermesBotUnpinnedList = memo(function HermesBotUnpinnedList({
             >
               Open {agent.label}
             </ContextMenuItem>
-            <ContextMenuItem onSelect={() => startSimplifiedAgentSession(agent)}>
+            <ContextMenuItem
+              onSelect={() => {
+                $hermesBotActivePinnedKey.set(null)
+                startSimplifiedAgentSession(agent)
+              }}
+            >
               <Plus aria-hidden className="size-3.5" />
               New Thread
             </ContextMenuItem>

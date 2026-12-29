@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type DragEvent, memo, useContext, useMemo, useState } from 'react'
+import { type DragEvent, memo, useContext, useEffect, useMemo, useState } from 'react'
 
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { CRON_ROUTE } from '@/app/routes'
@@ -17,17 +17,23 @@ import type { SessionInfo } from '@/hermes'
 import { Clock, Download, Pin, Plus, Settings, Trash2 } from '@/lib/icons'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
-import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $botMeta, $lastRoster, botRosterKey, saveBotMeta } from '@/plugins/hermes-bots/data'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { botRosterMeta, botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import type { BotMeta, RosterRow } from '@/plugins/hermes-bots/types'
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import { recordIaAction } from '@/store/ia-metrics'
 import { notify } from '@/store/notifications'
-import { $profiles, normalizeProfileKey } from '@/store/profile'
+import {
+  $activeGatewayProfile,
+  $newChatConnectionId,
+  $newChatProfile,
+  $profiles,
+  normalizeProfileKey
+} from '@/store/profile'
 import { runExportProfileFlow } from '@/store/profile-share'
-import { $unreadFinishedSessionIds, sessionPinId } from '@/store/session'
+import { $sessions, $unreadFinishedSessionIds, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 import { $unreadFinishedMarkers } from '@/store/session-unread'
@@ -60,6 +66,40 @@ export function isBotPinnedInSidebar(
   return isBotPinned(agent.profile, bot as (RosterRow & { is_default?: boolean }) | undefined, meta)
 }
 
+function normalizeOwnerConnection(value: string | null | undefined): string {
+  const trimmed = String(value ?? '').trim()
+
+  return !trimmed || trimmed === 'local' ? 'local' : trimmed
+}
+
+function ownerMatchesAgent(
+  owner: { connectionId?: string | null; profile?: string | null },
+  agent: SimplifiedAgent
+): boolean {
+  const ownerProfile = normalizeProfileKey(owner.profile)
+  const agentProfile = normalizeProfileKey(agent.targetProfile || agent.profile)
+
+  if (ownerProfile !== agentProfile) {
+    return false
+  }
+
+  return normalizeOwnerConnection(owner.connectionId) === normalizeOwnerConnection(agent.connectionId)
+}
+
+function hydrateAgentForRoster(agent: SimplifiedAgent, roster: readonly RosterRow[]): RosterRow {
+  return hydrateRosterBot(
+    {
+      name: agent.profile,
+      connectionId: agent.connectionId ?? undefined,
+      connectionKind: agent.connectionKind,
+      connectionLabel: agent.gateway,
+      targetProfile: agent.targetProfile || agent.profile,
+      sourceScoped: Boolean(agent.connectionId)
+    },
+    roster
+  )
+}
+
 interface HermesBotPinnedShelfProps {
   agents: readonly SimplifiedAgent[]
   sessionsByAgent: ReadonlyMap<string, SessionInfo[]>
@@ -77,7 +117,6 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
   const unreadMarkers = useStore($unreadFinishedMarkers)
   const navigate = useContext(StableNavigateContext)
   const botMode = useBotModeLoaded()
-  const activePinnedKey = useStore($hermesBotActivePinnedKey)
   const draggingKey = useStore($hermesBotDraggingKey)
   const pinnedOrder = useStore($hermesBotPinnedOrder)
   const [shelfDropActive, setShelfDropActive] = useState(false)
@@ -88,45 +127,123 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
   const pinnedKeySet = useMemo(() => new Set(sortedKeys), [sortedKeys])
   const unreadFinishedSet = useMemo(() => new Set(unreadFinishedIds), [unreadFinishedIds])
 
-  const selectedKey = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $openBotChat], () => {
-    const focused = $focusedStoredSessionId.get()
-    const opened = $openBotChat.get()
-    const tiles = $sessionTiles.get()
-    const tile = focused ? tiles.find(item => item.storedSessionId === focused) : undefined
+  const selectedKey = useStoresSelector(
+    [
+      $focusedStoredSessionId,
+      $focusedAgentOwner,
+      $sessionTiles,
+      $openBotChat,
+      $pendingBotOpen,
+      $sessions,
+      $activeGatewayProfile,
+      $newChatProfile,
+      $newChatConnectionId
+    ],
+    () => {
+      const pendingOpen = $pendingBotOpen.get()
 
-    for (const agent of sortedAgents) {
-      const bot = hydrateRosterBot(
-        {
-          name: agent.profile,
-          connectionId: agent.connectionId ?? undefined,
-          connectionKind: agent.connectionKind,
-          connectionLabel: agent.gateway,
-          targetProfile: agent.targetProfile || agent.profile,
-          sourceScoped: Boolean(agent.connectionId)
-        },
-        roster
-      )
-      const bKey = botRosterKey(bot)
-      const isCanonical =
-        Boolean(focused) &&
-        ((tile?.workspaceMode === 'bots' &&
-          tile.workspaceOwnerKey === botWorkspaceOwnerKey(bot) &&
-          tile.workspaceTabTitle === CANONICAL_CHAT_TITLE) ||
-          (opened?.key === bKey && (opened.openedSessionId === focused || opened.openedRegistryId === focused)))
+      if (pendingOpen) {
+        const matched = sortedAgents.find(
+          agent => botRosterKey(hydrateAgentForRoster(agent, roster)) === pendingOpen.key
+        )
 
-      if (isCanonical) {
-        return agentKey(agent)
+        return matched ? agentKey(matched) : null
       }
 
-      const list = sessionsByAgent.get(agentKey(agent)) ?? []
+      const focused = $focusedStoredSessionId.get()
+      const focusedOwner = $focusedAgentOwner.get()
 
-      if (focused && list.some(row => row.id === focused)) {
-        return agentKey(agent)
+      if (focused) {
+        const opened = $openBotChat.get()
+
+        if (opened && (opened.openedSessionId === focused || opened.openedRegistryId === focused)) {
+          const matched = sortedAgents.find(
+            agent => botRosterKey(hydrateAgentForRoster(agent, roster)) === opened.key
+          )
+
+          return matched ? agentKey(matched) : null
+        }
+
+        const tiles = $sessionTiles.get()
+        const tile = tiles.find(item => item.storedSessionId === focused)
+
+        if (tile) {
+          if (tile.workspaceMode === 'bots' && tile.workspaceOwnerKey) {
+            const matched = sortedAgents.find(
+              agent => botWorkspaceOwnerKey(hydrateAgentForRoster(agent, roster)) === tile.workspaceOwnerKey
+            )
+
+            return matched ? agentKey(matched) : null
+          }
+
+          const tileProfile = tile.ownerRoute?.targetProfile || tile.ownerRoute?.profile || tile.ownerProfile
+
+          if (tileProfile) {
+            const matched = sortedAgents.find(agent =>
+              ownerMatchesAgent(
+                { connectionId: tile.ownerRoute?.connectionId ?? null, profile: tileProfile },
+                agent
+              )
+            )
+
+            return matched ? agentKey(matched) : null
+          }
+        }
+
+        if (focusedOwner?.profile) {
+          const matched = sortedAgents.find(agent => ownerMatchesAgent(focusedOwner, agent))
+
+          return matched ? agentKey(matched) : null
+        }
+
+        const allSessions = $sessions.get()
+        const matchingRows = allSessions.filter(row => sessionMatchesStoredId(row, focused))
+
+        if (matchingRows.length === 1) {
+          const row = matchingRows[0]!
+          const matched = sortedAgents.find(agent =>
+            ownerMatchesAgent({ connectionId: row.connection_id ?? null, profile: row.profile }, agent)
+          )
+
+          return matched ? agentKey(matched) : null
+        }
+
+        for (const agent of sortedAgents) {
+          const list = sessionsByAgent.get(agentKey(agent)) ?? []
+
+          if (list.some(row => sessionMatchesStoredId(row, focused))) {
+            return agentKey(agent)
+          }
+        }
+
+        return null
       }
+
+      if (focusedOwner?.profile) {
+        const matched = sortedAgents.find(agent => ownerMatchesAgent(focusedOwner, agent))
+
+        return matched ? agentKey(matched) : null
+      }
+
+      const draftProfile = $newChatProfile.get() || $activeGatewayProfile.get()
+
+      if (draftProfile) {
+        const matched = sortedAgents.find(agent =>
+          ownerMatchesAgent({ connectionId: $newChatConnectionId.get(), profile: draftProfile }, agent)
+        )
+
+        return matched ? agentKey(matched) : null
+      }
+
+      return null
     }
+  )
 
-    return null
-  })
+  useEffect(() => {
+    if ($hermesBotActivePinnedKey.get() !== selectedKey) {
+      $hermesBotActivePinnedKey.set(selectedKey)
+    }
+  }, [selectedKey])
 
   const clearDragVisuals = () => {
     setShelfDropActive(false)
@@ -229,7 +346,7 @@ export const HermesBotPinnedShelf = memo(function HermesBotPinnedShelf({
     )
   }
 
-  const activeKey = selectedKey ?? activePinnedKey ?? agentKey(sortedAgents[0])
+  const activeKey = selectedKey
 
   return (
     <section
