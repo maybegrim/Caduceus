@@ -15,9 +15,29 @@ export interface WaitForCaduceusGatewayOptions {
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 500
-const DEFAULT_TIMEOUT_MS = 115_000
+const DEFAULT_TIMEOUT_MS = 210_000
+const DEFAULT_BOOT_ERROR = 'Could not start Hermes backend'
 const STATUS_URL = '/__hermesbot/gateway/status'
 const ENSURE_URL = '/__hermesbot/gateway/ensure'
+
+export function formatCaduceusGatewayBootError(detail: string | null | undefined): string {
+  const trimmed = typeof detail === 'string' ? detail.trim() : ''
+  const lower = trimmed.toLowerCase()
+
+  if (lower.includes('windows_breakaway_unavailable')) {
+    return 'Caduceus was launched inside a restricted Windows job container and cannot detach the Hermes backend. Launch Caduceus directly from the Start Menu or Desktop, or run `hermes gateway start` in a terminal.'
+  }
+
+  if (lower.includes('client_elevated') || lower.includes('gateway_elevated')) {
+    return 'Elevation mismatch between Caduceus and Hermes backend. Run both as a standard user or both as Administrator.'
+  }
+
+  if (lower.includes('gateway_other_session')) {
+    return 'Hermes backend is already running under another OS user session. Stop it there or sign into that session to connect.'
+  }
+
+  return trimmed || DEFAULT_BOOT_ERROR
+}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -143,7 +163,7 @@ export async function waitForCaduceusGatewayReady(options?: WaitForCaduceusGatew
     }
 
     if (status.state === 'error') {
-      throw new Error(status.detail || 'Could not start Hermes backend')
+      throw new Error(formatCaduceusGatewayBootError(status.detail))
     }
 
     publishBootProgress(status.attempt, ticks)
@@ -152,7 +172,7 @@ export async function waitForCaduceusGatewayReady(options?: WaitForCaduceusGatew
     const remaining = deadline - Date.now()
 
     if (remaining <= 0) {
-      throw new Error(status.detail || 'Could not start Hermes backend')
+      throw new Error(formatCaduceusGatewayBootError(status.detail))
     }
 
     await sleep(Math.min(pollIntervalMs, remaining), signal)

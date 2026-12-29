@@ -143,20 +143,25 @@ pub fn run() {
             let bg_gateway = gateway.clone();
             let bg_backend_updater = backend_updater.clone();
             tauri::async_runtime::spawn(async move {
-                if bg_gateway.ensure_with_boot_retries().await.is_ok() {
-                    if let Ok(client) = reqwest::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                    {
-                        for delay in [0u64, 10, 25] {
-                            if delay > 0 {
-                                tokio::time::sleep(Duration::from_secs(delay)).await;
-                            }
-                            let snap = bg_backend_updater.check(&bg_gateway, &client).await;
-                            if snap.state != "error" {
-                                break;
+                match bg_gateway.ensure_with_boot_retries().await {
+                    Ok(_) => {
+                        if let Ok(client) = reqwest::Client::builder()
+                            .redirect(reqwest::redirect::Policy::none())
+                            .build()
+                        {
+                            for delay in [0u64, 10, 25] {
+                                if delay > 0 {
+                                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                                }
+                                let snap = bg_backend_updater.check(&bg_gateway, &client).await;
+                                if snap.state != "error" {
+                                    break;
+                                }
                             }
                         }
+                    }
+                    Err(e) => {
+                        crate::gateway::append_boot_log(&format!("startup ensure failed: {}", e));
                     }
                 }
             });

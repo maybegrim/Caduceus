@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::RwLock;
@@ -12,6 +13,9 @@ const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const PIPE_TIMEOUT_SECS: u64 = 5;
 const CODE_RECHECK_INTERVAL: Duration = Duration::from_secs(300);
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const ENSURE_COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_BOOT_LOG_BYTES: u64 = 256 * 1024;
+const MAX_BOOT_LOG_LINE_CHARS: usize = 512;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -553,8 +557,10 @@ impl GatewayClient {
             return (hook)().await;
         }
         let bin = self.resolve_hermes_binary();
+        let args = ["gateway", "ensure", "--json"];
         let mut cmd = Command::new(&bin);
-        cmd.args(["gateway", "ensure", "--json", "--timeout", "90"]);
+        cmd.args(args);
+        apply_hermes_spawn_env(&mut cmd);
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -568,14 +574,61 @@ impl GatewayClient {
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        let output = tokio::time::timeout(Duration::from_secs(105), cmd.output())
-            .await
-            .map_err(|_| "hermes gateway ensure timed out".to_string())?
-            .map_err(|e| format!("failed to run {}: {}", bin, e))?;
+        let started = Instant::now();
+        let output = match tokio::time::timeout(ENSURE_COMMAND_TIMEOUT, cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                let err = format!("failed to run {}: {}", bin, e);
+                append_boot_log(&format!(
+                    "ensure bin={} args=\"{}\" elapsed_ms={} err={}",
+                    bin,
+                    args.join(" "),
+                    started.elapsed().as_millis(),
+                    err
+                ));
+                return Err(err);
+            }
+            Err(_) => {
+                let err = "hermes gateway ensure timed out".to_string();
+                append_boot_log(&format!(
+                    "ensure bin={} args=\"{}\" elapsed_ms={} err={}",
+                    bin,
+                    args.join(" "),
+                    started.elapsed().as_millis(),
+                    err
+                ));
+                return Err(err);
+            }
+        };
 
+        let exit_code = output.status.code().unwrap_or(7);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        parse_gateway_ensure_verdict(output.status.code().unwrap_or(7), &stdout, &stderr)
+        let verdict = parse_gateway_ensure_verdict(exit_code, &stdout, &stderr);
+        match &verdict {
+            Ok((ep, _, is_restart_wait)) => {
+                append_boot_log(&format!(
+                    "ensure ok bin={} args=\"{}\" exit={} elapsed_ms={} restart_wait={} instance={}",
+                    bin,
+                    args.join(" "),
+                    exit_code,
+                    started.elapsed().as_millis(),
+                    is_restart_wait,
+                    ep.instance_id
+                ));
+            }
+            Err(err) => {
+                append_boot_log(&format!(
+                    "ensure fail bin={} args=\"{}\" exit={} elapsed_ms={} err={}",
+                    bin,
+                    args.join(" "),
+                    exit_code,
+                    started.elapsed().as_millis(),
+                    err
+                ));
+            }
+        }
+        verdict
     }
 
     async fn run_restart_command(
@@ -594,6 +647,7 @@ impl GatewayClient {
             args.push("--yes");
         }
         cmd.args(&args);
+        apply_hermes_spawn_env(&mut cmd);
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -607,14 +661,47 @@ impl GatewayClient {
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        let output = tokio::time::timeout(Duration::from_secs(90), cmd.output())
-            .await
-            .map_err(|_| "hermes gateway restart timed out".to_string())?
-            .map_err(|e| format!("failed to run {}: {}", bin, e))?;
+        let started = Instant::now();
+        let output = match tokio::time::timeout(Duration::from_secs(90), cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                let err = format!("failed to run {}: {}", bin, e);
+                append_boot_log(&format!(
+                    "restart bin={} args=\"{}\" elapsed_ms={} err={}",
+                    bin,
+                    args.join(" "),
+                    started.elapsed().as_millis(),
+                    err
+                ));
+                return Err(err);
+            }
+            Err(_) => {
+                let err = "hermes gateway restart timed out".to_string();
+                append_boot_log(&format!(
+                    "restart bin={} args=\"{}\" elapsed_ms={} err={}",
+                    bin,
+                    args.join(" "),
+                    started.elapsed().as_millis(),
+                    err
+                ));
+                return Err(err);
+            }
+        };
 
+        let exit_code = output.status.code().unwrap_or(1);
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        Ok((output.status.code().unwrap_or(1), stdout, stderr))
+        if exit_code != 0 {
+            append_boot_log(&format!(
+                "restart fail bin={} args=\"{}\" exit={} elapsed_ms={} detail={}",
+                bin,
+                args.join(" "),
+                exit_code,
+                started.elapsed().as_millis(),
+                format_restart_failure(exit_code, &stdout, &stderr)
+            ));
+        }
+        Ok((exit_code, stdout, stderr))
     }
 
     async fn restart_gateway_owner(
@@ -764,8 +851,161 @@ pub fn is_hermes_binary_candidate(path: &Path) -> bool {
     }
 }
 
+pub fn resolve_hermes_home_from(
+    hermes_home_env: Option<&std::ffi::OsStr>,
+    localappdata_env: Option<&std::ffi::OsStr>,
+    userprofile_env: Option<&std::ffi::OsStr>,
+    home_env: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if let Some(explicit) = hermes_home_env.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(explicit));
+    }
+    #[cfg(windows)]
+    {
+        let _ = home_env;
+        localappdata_env
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join("hermes"))
+            .or_else(|| {
+                userprofile_env
+                    .filter(|v| !v.is_empty())
+                    .map(|base| PathBuf::from(base).join(".hermes"))
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (localappdata_env, userprofile_env);
+        home_env
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join(".hermes"))
+    }
+}
+
+pub fn resolve_hermes_home() -> Option<PathBuf> {
+    let hermes_home = std::env::var_os("HERMES_HOME");
+    let localappdata = std::env::var_os("LOCALAPPDATA");
+    let userprofile = std::env::var_os("USERPROFILE");
+    let home = std::env::var_os("HOME");
+    resolve_hermes_home_from(
+        hermes_home.as_deref(),
+        localappdata.as_deref(),
+        userprofile.as_deref(),
+        home.as_deref(),
+    )
+}
+
+fn apply_hermes_spawn_env(cmd: &mut Command) {
+    cmd.env_remove("HERMES_DESKTOP_DEV_SERVER");
+    if let Some(home) = resolve_hermes_home() {
+        cmd.env("HERMES_HOME", &home);
+        if home.is_dir() {
+            cmd.current_dir(&home);
+        } else if let Some(parent) = home.parent().filter(|p| p.is_dir()) {
+            cmd.current_dir(parent);
+        }
+    }
+}
+
+pub fn boot_log_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join("caduceus").join("gateway-boot.log"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|base| {
+                PathBuf::from(base)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("caduceus")
+                    .join("gateway-boot.log")
+            })
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|base| PathBuf::from(base).join(".config"))
+            })
+            .map(|base| base.join("caduceus").join("gateway-boot.log"))
+    }
+}
+
+fn sanitize_boot_log_line(line: &str) -> String {
+    let single: String = line
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    let trimmed = single.trim();
+    if trimmed.chars().count() > MAX_BOOT_LOG_LINE_CHARS {
+        trimmed.chars().take(MAX_BOOT_LOG_LINE_CHARS).collect()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn append_boot_log_to(path: &Path, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_BOOT_LOG_BYTES {
+            if let Ok(bytes) = std::fs::read(path) {
+                let keep = (MAX_BOOT_LOG_BYTES / 2) as usize;
+                let start = bytes.len().saturating_sub(keep);
+                let slice = &bytes[start..];
+                let aligned = slice
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map(|idx| &slice[idx + 1..])
+                    .unwrap_or(slice);
+                let _ = std::fs::write(path, aligned);
+            }
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = format!("[{}] {}\n", ts, sanitize_boot_log_line(line));
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(entry.as_bytes());
+    }
+}
+
+pub fn append_boot_log(line: &str) {
+    if let Some(path) = boot_log_path() {
+        append_boot_log_to(&path, line);
+    }
+}
+
 pub fn is_retryable_boot_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
+    const PERMANENT_REFUSALS: &[&str] = &[
+        "windows_breakaway_unavailable",
+        "client_elevated",
+        "profile_parked",
+        "profile_mismatch",
+        "authorization",
+        "gateway_elevated",
+        "gateway_other_session",
+        "invalid_runtime_identity",
+    ];
+    if PERMANENT_REFUSALS.iter().any(|tok| lower.contains(tok)) {
+        return false;
+    }
     lower.contains("starting")
         || lower.contains("deadline")
         || lower.contains("draining")
@@ -1358,6 +1598,62 @@ mod tests {
         assert!(is_retryable_boot_error("socket refused"));
         assert!(is_retryable_boot_error("connection reset"));
         assert!(!is_retryable_boot_error("invalid local gateway endpoint"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (windows_breakaway_unavailable)"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (client_elevated)"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (profile_parked)"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (profile_mismatch)"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (authorization)"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (gateway_elevated)"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (gateway_other_session)"));
+        assert!(!is_retryable_boot_error("gateway inaccessible (invalid_runtime_identity)"));
+    }
+
+    #[test]
+    fn test_resolve_hermes_home_from() {
+        let explicit = resolve_hermes_home_from(
+            Some(std::ffi::OsStr::new("/custom/hermes")),
+            Some(std::ffi::OsStr::new(r"C:\Users\Example\AppData\Local")),
+            Some(std::ffi::OsStr::new(r"C:\Users\Example")),
+            Some(std::ffi::OsStr::new("/home/example")),
+        );
+        assert_eq!(explicit, Some(PathBuf::from("/custom/hermes")));
+
+        let fallback = resolve_hermes_home_from(
+            Some(std::ffi::OsStr::new("")),
+            Some(std::ffi::OsStr::new(r"C:\Users\Example\AppData\Local")),
+            Some(std::ffi::OsStr::new(r"C:\Users\Example")),
+            Some(std::ffi::OsStr::new("/home/example")),
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            fallback,
+            Some(PathBuf::from(r"C:\Users\Example\AppData\Local").join("hermes"))
+        );
+        #[cfg(not(windows))]
+        assert_eq!(fallback, Some(PathBuf::from("/home/example").join(".hermes")));
+    }
+
+    #[test]
+    fn test_append_boot_log_round_trip_and_truncates() {
+        let dir = std::env::temp_dir().join(format!(
+            "caduceus-bootlog-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join("gateway-boot.log");
+
+        append_boot_log_to(&path, "first\nline");
+        let first = std::fs::read_to_string(&path).expect("read boot log");
+        assert!(first.starts_with('['));
+        assert!(first.contains("first line\n"));
+
+        let oversized = format!("{}\n", "x".repeat(MAX_BOOT_LOG_BYTES as usize + 1024));
+        std::fs::write(&path, oversized).expect("seed oversized log");
+        append_boot_log_to(&path, "after-truncate");
+        let after = std::fs::read_to_string(&path).expect("read truncated boot log");
+        assert!(after.len() as u64 <= MAX_BOOT_LOG_BYTES);
+        assert!(after.contains("after-truncate"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
