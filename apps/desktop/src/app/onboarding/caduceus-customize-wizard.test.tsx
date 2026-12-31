@@ -74,13 +74,33 @@ describe('CaduceusCustomizeWizard', () => {
     expect($caduceusAvatarPrefs.get().defaultPack).toBe('blocks')
 
     const packGrid = document.querySelector('[data-slot="caduceus-default-pack-grid"]') as HTMLElement
-    expect(within(packGrid).getAllByRole('button')).toHaveLength(9)
+    expect(within(packGrid).getAllByRole('button')).toHaveLength(12)
     expect(within(packGrid).getByRole('button', { name: 'Bauhaus' })).toBeTruthy()
+    expect(within(packGrid).getByRole('button', { name: 'Orcs' })).toBeTruthy()
+    expect(within(packGrid).getByRole('button', { name: 'Planets' })).toBeTruthy()
+    expect(within(packGrid).getByRole('button', { name: 'Petals' })).toBeTruthy()
     expect(within(packGrid).queryByRole('button', { name: 'Bloub' })).toBeNull()
     expect(within(packGrid).queryByRole('button', { name: 'Plush' })).toBeNull()
 
-    fireEvent.click(within(packGrid).getByRole('button', { name: 'Bauhaus' }))
-    expect($caduceusAvatarPrefs.get().defaultPack).toBe('bauhaus')
+    const preview = screen.getByTestId('caduceus-live-preview')
+
+    for (const [label, id] of [
+      ['Bauhaus', 'bauhaus'],
+      ['Orcs', 'orcs'],
+      ['Planets', 'planets'],
+      ['Petals', 'petals']
+    ] as const) {
+      fireEvent.click(within(packGrid).getByRole('button', { name: label }))
+      expect($caduceusAvatarPrefs.get().defaultPack).toBe(id)
+      const previewAvatars = preview.querySelectorAll('[data-slot="winkfold-avatar"]')
+      expect(previewAvatars[0]?.getAttribute('data-winkfold-pack')).toBe(id)
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Freeform' }))
+    expect($caduceusAvatarPrefs.get().defaultShape).toBe('auto')
+    fireEvent.click(screen.getByRole('button', { name: 'Circle' }))
+    expect($caduceusAvatarPrefs.get().defaultShape).toBe('circle')
+
     fireEvent.click(within(packGrid).getByRole('button', { name: 'Blocks' }))
     expect($caduceusAvatarPrefs.get().defaultPack).toBe('blocks')
 
@@ -88,7 +108,6 @@ describe('CaduceusCustomizeWizard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Randomize Avatars/i }))
     expect($caduceusAvatarPrefs.get().seedSalt).toBe(prevSalt + 1)
 
-    const preview = screen.getByTestId('caduceus-live-preview')
     const avatars = preview.querySelectorAll('[data-slot="winkfold-avatar"]')
     expect(avatars.length).toBeGreaterThan(0)
     expect(avatars[0]?.getAttribute('data-winkfold-shape')).toBe('circle')

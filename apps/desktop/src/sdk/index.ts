@@ -1825,6 +1825,8 @@ export { PROFILE_SWATCHES, profileColor, profileColorSoft } from '@/lib/profile-
 export {
   formatWinkfoldSpec,
   getPackCatalog,
+  isNativeColorWinkfoldPack,
+  isTransparentSilhouetteWinkfoldPack,
   isWinkfoldSpec,
   parseWinkfoldSpec,
   randomWinkfoldSpec,

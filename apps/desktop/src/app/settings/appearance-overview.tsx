@@ -287,7 +287,7 @@ export function AppearanceOverview({
                     ))}
                   </div>
                 }
-                description="Default Winkfold artwork pack (8 packs) for bots without a custom avatar."
+                description={`Default Winkfold artwork pack (${WINKFOLD_PACKS.length} packs) for bots without a custom avatar.`}
                 title="Default Pack"
                 wide
               />

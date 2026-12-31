@@ -8,9 +8,10 @@ import { type CSSProperties, memo, useMemo } from 'react'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
+  isNativeColorWinkfoldPack,
+  isTransparentSilhouetteWinkfoldPack,
   resolveWinkfoldSpec,
   toWinkfoldAvatarShape,
-  type WinkfoldPack,
   type WinkfoldPaletteName,
   type WinkfoldUiShape
 } from '@/lib/winkfold-spec'
@@ -207,10 +208,6 @@ function shapeRadius(shape: WinkfoldUiShape): string {
   return '26%'
 }
 
-function isTransparentSilhouettePack(pack: WinkfoldPack): boolean {
-  return pack === 'pixels' || pack === 'stamps' || pack === 'bloom' || pack === 'bauhaus'
-}
-
 export const WinkfoldAvatar = memo(function WinkfoldAvatar({
   className,
   color,
@@ -305,7 +302,7 @@ export const WinkfoldAvatar = memo(function WinkfoldAvatar({
   const accentHex = hexOverride ?? toWinkfoldHex(resolved.accentColor) ?? resolved.item.defaultBg
   const colorsProp = useMemo(
     () =>
-      resolved.pack === 'bauhaus'
+      isNativeColorWinkfoldPack(resolved.pack)
         ? hexOverride
           ? [hexOverride]
           : effectivePalette
@@ -349,6 +346,8 @@ export const WinkfoldAvatar = memo(function WinkfoldAvatar({
     [accentHex, size, style]
   )
 
+  const unclippedFrame = resolved.shape === 'auto' || isTransparentSilhouetteWinkfoldPack(resolved.pack)
+
   return (
     <span
       aria-hidden
@@ -373,11 +372,9 @@ export const WinkfoldAvatar = memo(function WinkfoldAvatar({
         <span
           className={cn(
             'hb-wf-avatar-frame inline-flex size-full items-center justify-center',
-            isTransparentSilhouettePack(resolved.pack) ? 'overflow-visible' : 'overflow-hidden'
+            unclippedFrame ? 'overflow-visible' : 'overflow-hidden'
           )}
-          style={
-            isTransparentSilhouettePack(resolved.pack) ? undefined : { borderRadius: shapeRadius(resolved.shape) }
-          }
+          style={unclippedFrame ? undefined : { borderRadius: shapeRadius(resolved.shape) }}
         >
           <Avatar
             avatar={resolved.avatarId}

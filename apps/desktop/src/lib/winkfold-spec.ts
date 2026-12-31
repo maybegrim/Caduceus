@@ -11,8 +11,8 @@ import rawCatalog from '@winkfold/avatars/catalog'
 import { $portalAgentAvatars, portalAgentAvatarKey } from '@/store/portal-agent-avatar'
 import { $profileColors, normalizeProfileKey } from '@/store/profile'
 
-export type WinkfoldPack = AvatarPack
-export type WinkfoldUiShape = 'squircle' | 'circle' | 'square'
+export type WinkfoldPack = Exclude<AvatarPack, 'fruits'>
+export type WinkfoldUiShape = 'squircle' | 'circle' | 'square' | 'auto'
 export type WinkfoldPaletteName = PaletteName
 export type WinkfoldPalette = WinkfoldPaletteName
 
@@ -66,13 +66,17 @@ export const WINKFOLD_PACKS: readonly WinkfoldPackInfo[] = [
   { id: 'stamps', label: 'Stamps' },
   { id: 'pixels', label: 'Pixels' },
   { id: 'blots', label: 'Blots' },
-  { id: 'bauhaus', label: 'Bauhaus' }
+  { id: 'bauhaus', label: 'Bauhaus' },
+  { id: 'orcs', label: 'Orcs' },
+  { id: 'planets', label: 'Planets' },
+  { id: 'petals', label: 'Petals' }
 ]
 
 export const WINKFOLD_SHAPES: readonly { readonly id: WinkfoldUiShape; readonly label: string }[] = [
   { id: 'squircle', label: 'Squircle' },
   { id: 'circle', label: 'Circle' },
-  { id: 'square', label: 'Square' }
+  { id: 'square', label: 'Square' },
+  { id: 'auto', label: 'Freeform' }
 ]
 
 export const WINKFOLD_PALETTES: readonly WinkfoldPaletteInfo[] = [
@@ -118,13 +122,18 @@ const VALID_PACKS = new Set<string>(WINKFOLD_PACKS.map(entry => entry.id))
 const VALID_SHAPES = new Set<string>(WINKFOLD_SHAPES.map(entry => entry.id))
 const VALID_PALETTES = new Set<string>(WINKFOLD_PALETTES.map(entry => entry.id))
 
-export const WINKFOLD_CATALOG: readonly WinkfoldCatalogItem[] = (rawCatalog as readonly WinkfoldCatalogItem[]).length
-  ? (rawCatalog as readonly WinkfoldCatalogItem[])
-  : ALL_AVATARS.map(item => ({
+export const WINKFOLD_CATALOG: readonly WinkfoldCatalogItem[] = (rawCatalog as readonly (Omit<
+  WinkfoldCatalogItem,
+  'pack'
+> & { pack: string })[]).length
+  ? (rawCatalog as readonly (Omit<WinkfoldCatalogItem, 'pack'> & { pack: string })[]).filter(
+      (item): item is WinkfoldCatalogItem => VALID_PACKS.has(item.pack)
+    )
+  : ALL_AVATARS.filter(item => VALID_PACKS.has(item.pack)).map(item => ({
       defaultBg: item.defaultBg,
       id: item.id,
       name: item.name,
-      pack: item.pack,
+      pack: item.pack as WinkfoldPack,
       slug: item.slug,
       src: '',
       still: ''
@@ -148,8 +157,27 @@ const DEFAULT_FALLBACK_PACKS: readonly WinkfoldPack[] = [
   'bloom',
   'blots',
   'pixels',
-  'bauhaus'
+  'bauhaus',
+  'orcs',
+  'planets',
+  'petals'
 ]
+
+export function isNativeColorWinkfoldPack(pack: WinkfoldPack): boolean {
+  return pack === 'bauhaus' || pack === 'orcs' || pack === 'planets' || pack === 'petals'
+}
+
+export function isTransparentSilhouetteWinkfoldPack(pack: WinkfoldPack): boolean {
+  return (
+    pack === 'pixels' ||
+    pack === 'stamps' ||
+    pack === 'bloom' ||
+    pack === 'bauhaus' ||
+    pack === 'orcs' ||
+    pack === 'planets' ||
+    pack === 'petals'
+  )
+}
 
 const DEFAULT_FALLBACK_ITEMS: readonly WinkfoldCatalogItem[] = WINKFOLD_CATALOG.filter(item =>
   DEFAULT_FALLBACK_PACKS.includes(item.pack)
@@ -231,6 +259,10 @@ export function catalogItemAtIndex(index: number): WinkfoldCatalogItem {
 }
 
 export function toWinkfoldAvatarShape(shape: WinkfoldUiShape): AvatarShape {
+  if (shape === 'auto') {
+    return 'auto'
+  }
+
   if (shape === 'circle') {
     return 'circle'
   }
@@ -367,7 +399,7 @@ export function resolveWinkfoldSpec(
     const accentColor =
       options?.color?.trim() ||
       paletteAccentColor(parsed.palette, key) ||
-      (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(key, item))
+      (isNativeColorWinkfoldPack(item.pack) ? item.defaultBg : deterministicAccentFor(key, item))
 
     return {
       ...parsed,
@@ -389,7 +421,7 @@ export function resolveWinkfoldSpec(
       accentColor:
         options.color?.trim() ||
         paletteAccentColor(palette, key) ||
-        (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(key, item)),
+        (isNativeColorWinkfoldPack(item.pack) ? item.defaultBg : deterministicAccentFor(key, item)),
       avatarId: item.id,
       explicit: false,
       item,
@@ -410,7 +442,8 @@ export function resolveWinkfoldSpec(
 
       return {
         accentColor:
-          options?.color?.trim() || (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(key, item)),
+          options?.color?.trim() ||
+          (isNativeColorWinkfoldPack(item.pack) ? item.defaultBg : deterministicAccentFor(key, item)),
         avatarId: item.id,
         explicit: false,
         item,
@@ -461,7 +494,7 @@ export function resolveWinkfoldSpec(
     accentColor:
       explicitColor ||
       paletteAccentColor(palette, saltedSeed) ||
-      (item.pack === 'bauhaus' ? item.defaultBg : deterministicAccentFor(saltedSeed, item)),
+      (isNativeColorWinkfoldPack(item.pack) ? item.defaultBg : deterministicAccentFor(saltedSeed, item)),
     avatarId: item.id,
     explicit: false,
     item,

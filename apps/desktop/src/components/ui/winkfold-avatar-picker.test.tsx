@@ -110,18 +110,31 @@ describe('WinkfoldAvatarPicker', () => {
     doodles.unmount()
   })
 
-  it('includes bauhaus with exact 8-pack catalog counts and spec round-trips', () => {
-    expect(WINKFOLD_PACKS).toHaveLength(8)
+  it('includes bauhaus, orcs, planets, and petals with exact 11-pack catalog counts and spec round-trips', () => {
+    expect(WINKFOLD_PACKS).toHaveLength(11)
     expect(getPackCatalog('bauhaus')).toHaveLength(25)
-    expect(WINKFOLD_CATALOG).toHaveLength(163)
+    expect(getPackCatalog('orcs')).toHaveLength(24)
+    expect(getPackCatalog('planets')).toHaveLength(20)
+    expect(getPackCatalog('petals')).toHaveLength(12)
+    expect(WINKFOLD_CATALOG).toHaveLength(219)
 
-    const bauhausSlug = getPackCatalog('bauhaus')[0]!.slug
-    const bauhausParsed = parseWinkfoldSpec(`winkfold:bauhaus:${bauhausSlug}:circle`)
-    expect(bauhausParsed).toMatchObject({ pack: 'bauhaus', shape: 'circle', slug: bauhausSlug })
-    expect(formatWinkfoldSpec(bauhausParsed!)).toBe(`winkfold:bauhaus:${bauhausSlug}:circle`)
+    for (const pack of ['bauhaus', 'orcs', 'planets', 'petals'] as const) {
+      const slug = getPackCatalog(pack)[0]!.slug
+      const parsedCircle = parseWinkfoldSpec(`winkfold:${pack}:${slug}:circle`)
+      expect(parsedCircle).toMatchObject({ pack, shape: 'circle', slug })
+      expect(formatWinkfoldSpec(parsedCircle!)).toBe(`winkfold:${pack}:${slug}:circle`)
+
+      const parsedAuto = parseWinkfoldSpec(`winkfold:${pack}:${slug}:auto`)
+      expect(parsedAuto).toMatchObject({ pack, shape: 'auto', slug })
+      expect(formatWinkfoldSpec(parsedAuto!)).toBe(`winkfold:${pack}:${slug}:auto`)
+    }
+
+    expect(parseWinkfoldSpec('winkfold:fruits:kiwi:squircle')).toBeNull()
 
     resetCaduceusAvatarPrefs()
-    expect(setCaduceusAvatarPrefs({ defaultPack: 'bauhaus' }).defaultPack).toBe('bauhaus')
+    for (const pack of ['bauhaus', 'orcs', 'planets', 'petals'] as const) {
+      expect(setCaduceusAvatarPrefs({ defaultPack: pack }).defaultPack).toBe(pack)
+    }
     expect(setCaduceusAvatarPrefs({ defaultPack: 'bloub' as never }).defaultPack).toBe('all')
     expect($caduceusAvatarPrefs.get().defaultPack).toBe('all')
     resetCaduceusAvatarPrefs()
@@ -147,7 +160,7 @@ describe('WinkfoldAvatarPicker', () => {
     resetCaduceusAvatarPrefs()
   })
 
-  it('renders all 8 pack tabs and renders bauhaus cleanly with expected frame clipping', () => {
+  it('renders all 11 pack tabs and renders bauhaus cleanly with expected frame clipping', () => {
     const onShape = vi.fn()
 
     render(
@@ -161,7 +174,7 @@ describe('WinkfoldAvatarPicker', () => {
     )
 
     const tabs = screen.getAllByRole('tab')
-    expect(tabs).toHaveLength(8)
+    expect(tabs).toHaveLength(11)
 
     for (const pack of WINKFOLD_PACKS) {
       expect(screen.getByRole('tab', { name: pack.label })).toBeTruthy()
@@ -260,5 +273,72 @@ describe('WinkfoldAvatarPicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dizzy' }))
     expect(onColor).not.toHaveBeenCalled()
     expect(onShape).toHaveBeenLastCalledWith('winkfold:bauhaus:dizzy:squircle')
+  })
+
+  it('renders Orcs, Planets, and Petals packs in native colors, clears synthetic color on pick, and supports Freeform shape', () => {
+    const packExpectations = [
+      { count: 24, label: 'Orcs', nativeHex: '#C5DA62', pack: 'orcs' },
+      { count: 20, label: 'Planets', nativeHex: '#E787AA', pack: 'planets' },
+      { count: 12, label: 'Petals', nativeHex: '#F0492E', pack: 'petals' }
+    ] as const
+
+    for (const entry of packExpectations) {
+      const onColor = vi.fn()
+      const onShape = vi.fn()
+      const firstItem = getPackCatalog(entry.pack)[0]!
+
+      render(
+        <WinkfoldAvatarPicker
+          color="#64748B"
+          onColor={onColor}
+          onShape={onShape}
+          profile="scout"
+          shape="winkfold:doodles:starry-grin:squircle"
+        />
+      )
+
+      fireEvent.click(screen.getByRole('tab', { name: entry.label }))
+      const grid = screen.getByRole('group', { name: 'Winkfold characters' })
+      const buttons = grid.querySelectorAll('button')
+      expect(buttons).toHaveLength(entry.count)
+      expect(buttons[0]!.innerHTML).not.toContain('#64748B')
+
+      fireEvent.click(buttons[0]!)
+      expect(onColor).toHaveBeenCalledWith('')
+      expect(onShape).toHaveBeenCalledWith(`winkfold:${entry.pack}:${firstItem.slug}:squircle`)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Freeform' }))
+      expect(onShape).toHaveBeenLastCalledWith('winkfold:doodles:starry-grin:auto')
+
+      cleanup()
+
+      const nativeView = render(
+        <WinkfoldAvatar profile="scout" shape={`winkfold:${entry.pack}:${firstItem.slug}:squircle`} />
+      )
+      expect(nativeView.container.querySelector(`[data-winkfold-pack="${entry.pack}"]`)).toBeTruthy()
+      expect(nativeView.container.querySelector('.hb-wf-avatar-frame')?.className).toContain('overflow-visible')
+      expect(nativeView.container.querySelector('svg')?.getAttribute('data-wf-shape')).toBe('squircle')
+      expect(nativeView.container.innerHTML).not.toContain('#64748B')
+      if (entry.pack === 'orcs') {
+        expect(nativeView.container.innerHTML).toContain(entry.nativeHex)
+      }
+      nativeView.unmount()
+
+      const autoView = render(
+        <WinkfoldAvatar profile="scout" shape={`winkfold:${entry.pack}:${firstItem.slug}:auto`} />
+      )
+      expect(autoView.container.querySelector('.hb-wf-avatar-frame')?.className).toContain('overflow-visible')
+      expect(autoView.container.querySelector('svg')?.getAttribute('data-wf-shape')).toBe('auto')
+      autoView.unmount()
+
+      const recoloredView = render(
+        <WinkfoldAvatar color="#10B981" profile="scout" shape={`winkfold:${entry.pack}:${firstItem.slug}:circle`} />
+      )
+      expect(recoloredView.container.querySelector('svg')?.getAttribute('data-wf-shape')).toBe('circle')
+      if (entry.pack === 'orcs') {
+        expect(recoloredView.container.innerHTML).toContain('#10B981')
+      }
+      recoloredView.unmount()
+    }
   })
 })

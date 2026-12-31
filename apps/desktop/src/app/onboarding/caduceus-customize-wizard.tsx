@@ -15,6 +15,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { RefreshCw, Upload, X } from '@/lib/icons'
 import {
   formatWinkfoldSpec,
+  isNativeColorWinkfoldPack,
   WINKFOLD_PACKS,
   WINKFOLD_PALETTES,
   WINKFOLD_SHAPES
@@ -807,7 +808,7 @@ export function CaduceusCustomizeWizard() {
                         type="button"
                       >
                         <WinkfoldAvatar
-                          color={spec.accentColor}
+                          color={spec.palette || isNativeColorWinkfoldPack(spec.pack) ? null : spec.accentColor}
                           interactive={false}
                           name={bot.name}
                           palette={spec.palette ?? null}
@@ -863,7 +864,9 @@ export function CaduceusCustomizeWizard() {
 
                 <div className="caduceus-preview-topbar">
                   <WinkfoldAvatar
-                    color={activeSpec.accentColor}
+                    color={
+                      activeSpec.palette || isNativeColorWinkfoldPack(activeSpec.pack) ? null : activeSpec.accentColor
+                    }
                     interactive={false}
                     name={activeBot.name}
                     palette={activeSpec.palette ?? null}

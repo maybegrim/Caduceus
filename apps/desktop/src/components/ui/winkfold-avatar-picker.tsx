@@ -9,6 +9,8 @@ import { cn } from '@/lib/utils'
 import {
   formatWinkfoldSpec,
   getPackCatalog,
+  isNativeColorWinkfoldPack,
+  isTransparentSilhouetteWinkfoldPack,
   randomWinkfoldSpec,
   resolveWinkfoldSpec,
   toWinkfoldAvatarShape,
@@ -227,7 +229,7 @@ export function WinkfoldAvatarPicker({
               {WINKFOLD_AVATAR_SWATCHES.map(entry => {
                 const active = explicitHex
                   ? explicitHex.toLowerCase() === entry.hex.toLowerCase()
-                  : resolved.pack !== 'bauhaus' && pickerHex.toLowerCase() === entry.hex.toLowerCase()
+                  : !isNativeColorWinkfoldPack(resolved.pack) && pickerHex.toLowerCase() === entry.hex.toLowerCase()
 
                 return (
                   <button
@@ -303,13 +305,15 @@ export function WinkfoldAvatarPicker({
         >
           {items.map(item => {
             const selected = item.id === resolved.avatarId
-            const isTransparent =
-              item.pack === 'pixels' || item.pack === 'stamps' || item.pack === 'bloom' || item.pack === 'bauhaus'
             const isBauhaus = item.pack === 'bauhaus'
-            const showNativeBauhaus =
-              isBauhaus && !userPickedColor && (resolved.pack !== 'bauhaus' || (!explicitHex && !resolved.palette))
-            const cellColors = isBauhaus
-              ? showNativeBauhaus
+            const isNativeColor = isNativeColorWinkfoldPack(item.pack)
+            const isTransparent = resolved.shape === 'auto' || isTransparentSilhouetteWinkfoldPack(item.pack)
+            const showNativeColors =
+              isNativeColor &&
+              !userPickedColor &&
+              (!isNativeColorWinkfoldPack(resolved.pack) || (!explicitHex && !resolved.palette))
+            const cellColors = isNativeColor
+              ? showNativeColors
                 ? undefined
                 : explicitHex
                   ? [explicitHex]
@@ -332,7 +336,7 @@ export function WinkfoldAvatarPicker({
                 )}
                 key={item.id}
                 onClick={() => {
-                  if (showNativeBauhaus) {
+                  if (showNativeColors) {
                     emitSpec({ pack: item.pack, palette: null, slug: item.slug })
                     onColor?.('')
                   } else {
